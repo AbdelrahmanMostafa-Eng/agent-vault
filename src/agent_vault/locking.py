@@ -1,0 +1,221 @@
+"""The vault lock: one inter-process protocol for every Agent-Vault operation.
+
+* Readers (``fetch``, ``status``, ``verify``, ``backup``) take a *shared* lock;
+  writers (``record``, ``forget``, ``migrate``, ``rotate-key``, ``restore``,
+  repairs and every recovery step) take an *exclusive* lock.
+* The lock lives in ``.agentvault/.operation.lock`` and uses ``flock`` on POSIX,
+  exactly like Agent-Vault 1.0.0, so a 1.0.0 writer and a 1.1 process exclude
+  each other. Windows uses ``LockFileEx`` on the same file.
+* A shared lock is never upgraded in place. A reader that discovers recovery
+  work releases its lock, takes the exclusive lock and re-reads the state.
+* After acquiring, the holder checks that the locked file is still the file at
+  the lock path, so a lock taken on a replaced directory is never trusted.
+* Waiting is bounded by ``AGENT_VAULT_LOCK_TIMEOUT`` seconds (default 30).
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+import time
+from pathlib import Path
+from types import TracebackType
+
+from .errors import RepositoryError, VaultBusyError, storage_error
+from .fs import reject_link
+
+LOCK_FILENAME = ".operation.lock"
+DEFAULT_TIMEOUT = 30.0
+MAX_TIMEOUT = 86_400.0
+
+_OPEN_FLAGS = (
+    os.O_RDWR
+    | os.O_CREAT
+    | getattr(os, "O_BINARY", 0)
+    | getattr(os, "O_NOINHERIT", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
+def lock_timeout() -> float:
+    """Return the configured lock wait in seconds."""
+    raw = os.environ.get("AGENT_VAULT_LOCK_TIMEOUT", "").strip()
+    if not raw:
+        return DEFAULT_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not (0 <= value <= MAX_TIMEOUT):
+        raise RepositoryError(
+            f"AGENT_VAULT_LOCK_TIMEOUT must be a number of seconds between 0 and {MAX_TIMEOUT:g}"
+        )
+    return value
+
+
+if sys.platform == "win32":  # pragma: windows-only
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class _Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", wintypes.DWORD),
+            ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    _lock_file_ex = _kernel32.LockFileEx
+    _lock_file_ex.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    ]
+    _lock_file_ex.restype = wintypes.BOOL
+    _unlock_file_ex = _kernel32.UnlockFileEx
+    _unlock_file_ex.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_Overlapped),
+    ]
+    _unlock_file_ex.restype = wintypes.BOOL
+
+    _LOCKFILE_FAIL_IMMEDIATELY = 0x1
+    _LOCKFILE_EXCLUSIVE_LOCK = 0x2
+    _ERROR_LOCK_VIOLATION = 33
+    _ERROR_IO_PENDING = 997
+    _WHOLE_FILE = 0xFFFFFFFF
+
+    def _try_lock(fd: int, exclusive: bool) -> bool:
+        handle = msvcrt.get_osfhandle(fd)
+        flags = _LOCKFILE_FAIL_IMMEDIATELY | (_LOCKFILE_EXCLUSIVE_LOCK if exclusive else 0)
+        overlapped = _Overlapped()
+        if _lock_file_ex(handle, flags, 0, _WHOLE_FILE, _WHOLE_FILE, ctypes.byref(overlapped)):
+            return True
+        error = ctypes.get_last_error()
+        if error in (_ERROR_LOCK_VIOLATION, _ERROR_IO_PENDING):
+            return False
+        raise ctypes.WinError(error)
+
+    def _unlock(fd: int) -> None:
+        handle = msvcrt.get_osfhandle(fd)
+        overlapped = _Overlapped()
+        if not _unlock_file_ex(handle, 0, _WHOLE_FILE, _WHOLE_FILE, ctypes.byref(overlapped)):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+else:  # pragma: posix-only
+    import fcntl
+
+    def _try_lock(fd: int, exclusive: bool) -> bool:
+        operation = (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB
+        try:
+            fcntl.flock(fd, operation)
+        except BlockingIOError:
+            return False
+        return True
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+class VaultLock:
+    """Inter-process shared/exclusive lock for one vault directory."""
+
+    def __init__(self, storage: Path, *, exclusive: bool, timeout: float | None = None) -> None:
+        self.storage = storage
+        self.path = storage / LOCK_FILENAME
+        self.exclusive = exclusive
+        self.timeout = lock_timeout() if timeout is None else timeout
+        self._fd: int | None = None
+
+    def __enter__(self) -> VaultLock:
+        self.acquire()
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.release()
+
+    @property
+    def held(self) -> bool:
+        return self._fd is not None
+
+    def _open(self) -> int:
+        reject_link(self.path, "Agent-Vault operation lock")
+        try:
+            fd = os.open(self.path, _OPEN_FLAGS, 0o600)
+        except FileNotFoundError as exc:
+            raise RepositoryError("Agent-Vault repository is not initialized") from exc
+        except OSError as exc:
+            raise storage_error("Unable to acquire the Agent-Vault operation lock", exc) from exc
+        return fd
+
+    def _is_current(self, fd: int) -> bool:
+        try:
+            held = os.fstat(fd)
+            current = os.lstat(self.path)
+        except OSError:
+            return False
+        return (held.st_dev, held.st_ino) == (current.st_dev, current.st_ino)
+
+    def acquire(self) -> None:
+        """Wait for the lock, up to the configured timeout."""
+        if self._fd is not None:
+            raise RepositoryError("Agent-Vault lock is already held by this operation")
+        if not self.storage.is_dir():
+            raise RepositoryError("Agent-Vault repository is not initialized")
+        deadline = time.monotonic() + self.timeout
+        delay = 0.005
+        while True:
+            fd = self._open()
+            try:
+                locked = _try_lock(fd, self.exclusive)
+            except OSError as exc:
+                os.close(fd)
+                raise storage_error(
+                    "Unable to acquire the Agent-Vault operation lock", exc
+                ) from exc
+            if locked:
+                if self._is_current(fd):
+                    self._fd = fd
+                    return
+                _unlock(fd)
+                os.close(fd)
+                continue
+            os.close(fd)
+            if time.monotonic() >= deadline:
+                kind = "exclusive" if self.exclusive else "shared"
+                raise VaultBusyError(
+                    f"Agent-Vault is busy: another agent-vault process is using this vault "
+                    f"(waited {self.timeout:g}s for a {kind} lock). Try again, or raise "
+                    "AGENT_VAULT_LOCK_TIMEOUT."
+                )
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
+
+    def release(self) -> None:
+        """Release the lock if held."""
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            _unlock(fd)
+        except OSError as exc:
+            raise storage_error("Unable to release the Agent-Vault operation lock", exc) from exc
+        finally:
+            os.close(fd)

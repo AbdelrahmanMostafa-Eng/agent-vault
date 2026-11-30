@@ -35,7 +35,7 @@ from pathlib import Path
 
 import agent_vault
 from agent_vault.crypto import encrypt, load_key
-from agent_vault.lifecycle import backup
+from agent_vault.lifecycle import backup, rotate_key
 from agent_vault.models import Memory
 from agent_vault.storage import (
     add_memory,
@@ -47,7 +47,9 @@ from agent_vault.storage import (
 
 PINNED_COMMIT = "3b2baca519a8d2f7f00d87d855a7c69ca727dd64"
 
-LARGE_CONTENT = "".join(f"line {index:05d}: synthetic overflow-page content\n" for index in range(5000))
+LARGE_CONTENT = "".join(
+    f"line {index:05d}: synthetic overflow-page content\n" for index in range(5000)
+)
 
 MEMORIES = (
     Memory(
@@ -366,6 +368,29 @@ def make_rotation_crashes(out: Path, work: Path) -> None:
     )
 
 
+def make_rotated(out: Path, work: Path) -> None:
+    """A vault after a *successful* 1.0.0 rotate-key (its search tokens keep the old key)."""
+    root = work / "rotated-1.1"
+    root.mkdir()
+    _populated_vault(root)
+    rotate_key(root)
+    gc.collect()
+    _write_case(
+        out,
+        "rotated-1.1",
+        root,
+        {
+            "description": (
+                "Vault after a successful 1.0.0 rotate-key. 1.0.0 re-encrypted the payloads but "
+                "kept kind/tag tokens computed with the old key, so its --kind/--tag filters "
+                "return nothing."
+            ),
+            "schema_version": "1.1",
+            "fetch": _fetch_json(root),
+        },
+    )
+
+
 def make_restore_crash(out: Path, work: Path) -> None:
     """Kill 1.0.0's restore --force between its two directory renames."""
     source = work / "restore-source"
@@ -401,6 +426,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--pinned-source", required=True, type=Path)
+    parser.add_argument("--only", action="append", help="Generate only these cases")
     args = parser.parse_args()
     if agent_vault.__version__ != "1.0.0":
         raise SystemExit("fixtures must be generated with agent-vault 1.0.0")
@@ -420,12 +446,16 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="av-fixtures-") as temporary:
         work = Path(temporary).resolve()
-        source = make_schema_1_1(out, work)
-        make_schema_1_0(out, work)
-        make_backup(out, work, source)
-        make_hot_wal(out, work)
-        make_rotation_crashes(out, work)
-        make_restore_crash(out, work)
+        selected = set(args.only or [])
+        if not selected:
+            source = make_schema_1_1(out, work)
+            make_schema_1_0(out, work)
+            make_backup(out, work, source)
+            make_hot_wal(out, work)
+            make_rotation_crashes(out, work)
+            make_restore_crash(out, work)
+        if not selected or "rotated-1.1" in selected:
+            make_rotated(out, work)
     (out / "PROVENANCE.json").write_text(json.dumps(provenance, indent=2) + "\n")
     print(f"fixtures written to {out}")
     return 0

@@ -1,55 +1,102 @@
-"""Command-line interface for Agent-Vault."""
+"""Command-line interface for Agent-Vault.
+
+Exit codes: 0 success, 1 operational failure, 2 malformed usage, 130 when
+interrupted with Ctrl+C. Successful commands print one JSON document on
+standard output; failures print one ``agent-vault: error: ...`` line on
+standard error and never a traceback, key, plaintext memory or ciphertext
+(set ``AGENT_VAULT_DEBUG=1`` to see a traceback for an unexpected failure).
+"""
 
 from __future__ import annotations
 
 import argparse
-import json
+import os
+import sqlite3
+import stat
 import sys
+import traceback
 import uuid
 from pathlib import Path
 from typing import NoReturn
 
-from . import __version__
-from .crypto import EncryptionError
-from .lifecycle import LifecycleError, backup, migrate, restore, rotate_key, status, verify
+from . import __version__, fs
+from .errors import AgentVaultError, UsageError, ValidationError, describe_os_error
+from .gitguard import TRACKED_WARNING, tracked_vault_files
+from .lifecycle import backup, forget, migrate, restore, rotate_key, status, verify
 from .models import MEMORY_KINDS, SENSITIVITY_LEVELS, Memory, utc_now
-from .storage import RepositoryError, add_memory, fetch_state, initialize
+from .output import emit_error, emit_json, emit_warning
+from .storage import add_memory, fetch_state, initialize
 from .validation import (
     MAX_CONTENT_LENGTH,
-    ValidationError,
+    MAX_PAGE_VALUE,
     normalize_root,
-    reject_symlink,
     validate_content,
     validate_project_name,
     validate_source,
     validate_tags,
 )
 
+__all__ = ["UsageError", "build_parser", "main", "run"]
 
-class UsageError(ValueError):
-    """Raised for malformed command-line arguments."""
+_MAX_INPUT_BYTES = MAX_CONTENT_LENGTH * 4
 
 
 class AgentVaultArgumentParser(argparse.ArgumentParser):
-    """Argument parser that lets the CLI keep operational errors machine-safe."""
+    """Argument parser that reports usage errors instead of exiting."""
 
     def error(self, message: str) -> NoReturn:
         raise UsageError(message)
 
 
+def _integer(minimum: int, name: str):  # type: ignore[no-untyped-def]
+    def parse(value: str) -> int:
+        try:
+            number = int(value, 10)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"{name} must be an integer") from exc
+        if number < minimum or number > MAX_PAGE_VALUE:
+            raise argparse.ArgumentTypeError(
+                f"{name} must be between {minimum} and {MAX_PAGE_VALUE}"
+            )
+        return number
+
+    return parse
+
+
+def _decode_input(data: bytes, label: str) -> str:
+    if len(data) > _MAX_INPUT_BYTES:
+        raise ValidationError(f"{label} exceeds {MAX_CONTENT_LENGTH} characters")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValidationError(f"{label} must be valid UTF-8") from exc
+    if len(text) > MAX_CONTENT_LENGTH:
+        raise ValidationError(f"{label} exceeds {MAX_CONTENT_LENGTH} characters")
+    return validate_content(text)
+
+
 def _read_file_content(path_value: str) -> str:
     path = Path(path_value).expanduser()
-    reject_symlink(path, "content file")
-    if not path.is_file():
-        raise ValidationError("content file must be an existing regular file")
-    if path.stat().st_size > MAX_CONTENT_LENGTH:
-        raise ValidationError(f"content file exceeds {MAX_CONTENT_LENGTH} bytes")
+    fs.reject_link(path, "content file")
     try:
-        return validate_content(path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError as exc:
-        raise ValidationError("content file must be valid UTF-8") from exc
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except FileNotFoundError as exc:
+        raise ValidationError("content file must be an existing regular file") from exc
     except OSError as exc:
         raise ValidationError("content file could not be read") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValidationError("content file must be an existing regular file")
+        if info.st_size > _MAX_INPUT_BYTES:
+            raise ValidationError(f"content file exceeds {MAX_CONTENT_LENGTH} characters")
+        with os.fdopen(os.dup(fd), "rb") as handle:
+            data = handle.read(_MAX_INPUT_BYTES + 1)
+    except OSError as exc:
+        raise ValidationError("content file could not be read") from exc
+    finally:
+        os.close(fd)
+    return _decode_input(data, "content file")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,23 +134,38 @@ def build_parser() -> argparse.ArgumentParser:
     fetch_parser.add_argument("path", nargs="?", default=".", help="Project directory")
     fetch_parser.add_argument("--kind", choices=MEMORY_KINDS)
     fetch_parser.add_argument("--tag")
-    fetch_parser.add_argument("--limit", type=int)
-    fetch_parser.add_argument("--offset", type=int, default=0)
+    fetch_parser.add_argument(
+        "--limit", type=_integer(1, "limit"), help="Maximum number of memories"
+    )
+    fetch_parser.add_argument(
+        "--offset", type=_integer(0, "offset"), default=0, help="Number of memories to skip"
+    )
     fetch_parser.add_argument("--pretty", action="store_true", help="Indent JSON")
 
     for command, help_text in (
         ("status", "Show repository health without decrypting memories"),
-        ("verify", "Verify the key, schema, database, and encrypted payloads"),
-        ("migrate", "Migrate an older Agent-Vault database schema"),
+        ("migrate", "Migrate an older Agent-Vault database schema after an automatic backup"),
         ("rotate-key", "Re-encrypt all memories with a newly generated key"),
     ):
         lifecycle_parser = subparsers.add_parser(command, help=help_text)
         lifecycle_parser.add_argument("path", nargs="?", default=".", help="Project directory")
 
-    backup_parser = subparsers.add_parser(
-        "backup", help="Create a consistent encrypted repository backup"
+    verify_parser = subparsers.add_parser(
+        "verify", help="Verify the key, schema, database, encrypted payloads and search index"
     )
-    backup_parser.add_argument("archive", help="Destination ZIP archive")
+    verify_parser.add_argument("path", nargs="?", default=".", help="Project directory")
+    verify_parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="Finish interrupted operations, migrate, rebuild the search index, fix permissions",
+    )
+
+    forget_parser = subparsers.add_parser("forget", help="Permanently delete one memory by id")
+    forget_parser.add_argument("id", help="Memory id (from fetch)")
+    forget_parser.add_argument("--path", default=".", help="Project directory")
+
+    backup_parser = subparsers.add_parser("backup", help="Create a verified backup archive")
+    backup_parser.add_argument("archive", help="Destination ZIP archive (outside .agentvault)")
     backup_parser.add_argument("--path", default=".", help="Project directory")
     backup_parser.add_argument("--force", action="store_true", help="Overwrite an existing archive")
 
@@ -121,23 +183,38 @@ def _memory_content(args: argparse.Namespace) -> str:
     if inputs != 1:
         raise UsageError("record requires exactly one of CONTENT, --stdin, or --file")
     if args.stdin:
-        content = sys.stdin.read(MAX_CONTENT_LENGTH + 1)
-        if len(content) > MAX_CONTENT_LENGTH:
+        stream = getattr(sys.stdin, "buffer", None)
+        if stream is not None:
+            return _decode_input(stream.read(_MAX_INPUT_BYTES + 1), "stdin content")
+        text = sys.stdin.read(MAX_CONTENT_LENGTH + 1)
+        if len(text) > MAX_CONTENT_LENGTH:
             raise ValidationError(f"stdin content exceeds {MAX_CONTENT_LENGTH} characters")
-        return validate_content(content)
+        return validate_content(text)
     if args.file:
         return _read_file_content(args.file)
     return validate_content(args.content)
 
 
-def _emit(value: object, *, pretty: bool = False) -> None:
-    print(json.dumps(value, indent=2 if pretty else None, ensure_ascii=False))
+def _warn_if_tracked(root: Path) -> None:
+    tracked = tracked_vault_files(root)
+    if tracked:
+        emit_warning(TRACKED_WARNING.format(files=", ".join(tracked[:5])))
+
+
+def _emit_with_warnings(result: dict[str, object]) -> None:
+    warnings = result.get("warnings")
+    if isinstance(warnings, list):
+        for warning in warnings:
+            emit_warning(str(warning))
+    emit_json(result, pretty=True)
 
 
 def run(args: argparse.Namespace) -> int:
     if args.command == "init":
-        project = initialize(normalize_root(Path(args.path)), validate_project_name(args.name))
-        _emit({"status": "initialized", "project": project}, pretty=True)
+        root = normalize_root(Path(args.path))
+        project = initialize(root, validate_project_name(args.name))
+        emit_json({"status": "initialized", "project": project}, pretty=True)
+        _warn_if_tracked(root)
         return 0
 
     if args.command == "record":
@@ -151,8 +228,10 @@ def run(args: argparse.Namespace) -> int:
             sensitivity=args.sensitivity,
             created_at=utc_now(),
         )
-        add_memory(normalize_root(Path(args.path)), memory)
-        _emit({"status": "recorded", "memory": memory.to_dict()}, pretty=True)
+        root = normalize_root(Path(args.path))
+        add_memory(root, memory)
+        emit_json({"status": "recorded", "memory": memory.to_dict()}, pretty=True)
+        _warn_if_tracked(root)
         return 0
 
     if args.command == "fetch":
@@ -163,36 +242,31 @@ def run(args: argparse.Namespace) -> int:
             limit=args.limit,
             offset=args.offset,
         )
-        _emit(state.to_dict(), pretty=args.pretty)
+        emit_json(state.to_dict(), pretty=args.pretty)
         return 0
 
-    if args.command == "status":
-        _emit(status(normalize_root(Path(args.path))), pretty=True)
+    root_commands = {
+        "status": lambda root: status(root),
+        "verify": lambda root: verify(root, repair=args.repair),
+        "migrate": lambda root: migrate(root),
+        "rotate-key": lambda root: rotate_key(root),
+    }
+    if args.command in root_commands:
+        _emit_with_warnings(root_commands[args.command](normalize_root(Path(args.path))))
         return 0
-    if args.command == "verify":
-        _emit(verify(normalize_root(Path(args.path))), pretty=True)
-        return 0
-    if args.command == "migrate":
-        _emit(migrate(normalize_root(Path(args.path))), pretty=True)
-        return 0
-    if args.command == "rotate-key":
-        _emit(rotate_key(normalize_root(Path(args.path))), pretty=True)
+    if args.command == "forget":
+        emit_json(forget(normalize_root(Path(args.path)), args.id), pretty=True)
         return 0
     if args.command == "backup":
-        _emit(
-            backup(
-                normalize_root(Path(args.path)),
-                Path(args.archive).expanduser(),
-                overwrite=args.force,
-            ),
-            pretty=True,
+        _emit_with_warnings(
+            backup(normalize_root(Path(args.path)), Path(args.archive), overwrite=args.force)
         )
         return 0
     if args.command == "restore":
-        _emit(
+        emit_json(
             restore(
                 normalize_root(Path(args.path), must_exist=False),
-                Path(args.archive).expanduser(),
+                Path(args.archive),
                 overwrite=args.force,
             ),
             pretty=True,
@@ -201,21 +275,41 @@ def run(args: argparse.Namespace) -> int:
     raise UsageError(f"unknown command: {args.command}")
 
 
+def _silence_stdout() -> None:
+    """After a broken pipe, stop Python from complaining again at shutdown."""
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
         return run(args)
-    except UsageError as exc:
-        print(f"agent-vault: error: {exc}", file=sys.stderr)
-        return 2
-    except (
-        RepositoryError,
-        LifecycleError,
-        EncryptionError,
-        ValidationError,
-        OSError,
-    ) as exc:
-        print(f"agent-vault: error: {exc}", file=sys.stderr)
+    except AgentVaultError as exc:
+        emit_error(str(exc))
+        return exc.exit_code
+    except BrokenPipeError:
+        _silence_stdout()
+        return 1
+    except KeyboardInterrupt:
+        emit_error("interrupted; no partial change was committed")
+        return 130
+    except OSError as exc:
+        emit_error(f"operation failed: {describe_os_error(exc)}")
+        return 1
+    except sqlite3.Error:
+        emit_error("Agent-Vault database is unavailable or corrupted")
+        return 1
+    except Exception as exc:  # noqa: BLE001 - the CLI promises no tracebacks
+        if os.environ.get("AGENT_VAULT_DEBUG"):
+            traceback.print_exc()
+        emit_error(
+            f"internal error ({type(exc).__name__}); nothing was printed from the vault. "
+            "Set AGENT_VAULT_DEBUG=1 to see the traceback and please report it."
+        )
         return 1
 
 

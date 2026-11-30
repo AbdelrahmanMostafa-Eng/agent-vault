@@ -1,9 +1,11 @@
-"""Operational lifecycle workflows for Agent-Vault repositories."""
+"""Operational lifecycle: status, verify/repair, migrate, backup, restore, rotate-key, forget.
+
+Every function here takes the vault lock through :mod:`agent_vault.vault` and
+uses the crash-safe switch protocol described there.
+"""
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import shutil
 import sqlite3
@@ -11,562 +13,652 @@ import stat
 import tempfile
 import uuid
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .crypto import create_key, decrypt, encrypt, load_key
-from .models import utc_now
-from .storage import (
-    DATABASE_FILENAME,
-    DATABASE_SCHEMA_VERSION,
-    KEY_FILENAME,
-    RepositoryError,
-    _connect,
-    _decode_memory,
-    _fsync_directory,
-    _harden_file,
-    _schema_version,
-    _validate_project_row,
-    database_path,
-    ensure_initialized,
-    key_path,
-    memory_count,
-    repository_dir,
-    repository_lock,
-    upgrade_schema,
+from . import db, fs, schema
+from .archive import (
+    ARCHIVE_ERRORS,
+    FREE_SPACE_MARGIN,
+    MANIFEST_NAME,
+    build_manifest,
+    inspect_archive,
+    parse_manifest,
+    snapshot_database,
+    stream_member,
+    summarize_database,
+    write_archive,
+    write_internal_backup,
 )
+from .crypto import derive_keys, generate_key, index_token, load_key, search_token
+from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
+from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
+from .legacy import recover_restore
+from .locking import VaultLock
 from .validation import (
-    MAX_ARCHIVE_MEMBER_SIZE,
+    canonical_sort_key,
     normalize_root,
-    reject_symlink,
     validate_archive_path,
+    validate_memory,
+    validate_memory_id,
     validate_timestamp,
 )
+from .vault import (
+    DATABASE_FILENAME,
+    KEY_FILENAME,
+    SIDECAR_SUFFIXES,
+    STAGING_PREFIX,
+    Session,
+    VaultPaths,
+    _session,
+    automatic_backups,
+    count_memories,
+    decode_row,
+    encode_payload,
+    insert_tags,
+    install_root_temp_dir,
+    legacy_restore_leftovers,
+    legacy_rotation_dirs,
+    make_root_temp_dir,
+    migrate_database,
+    migrate_locked,
+    open_vault,
+    protect_storage,
+    recover,
+    refuse_legacy_leftovers,
+    resolve_key,
+    root_temp_dirs,
+    stored_key_id,
+    tag_tokens,
+    vault_paths,
+)
 
-ARCHIVE_FORMAT = "agent-vault-backup"
-ARCHIVE_VERSION = "1"
-MAX_ARCHIVE_TOTAL_SIZE = 250 * 1024 * 1024
-
-
-class LifecycleError(RuntimeError):
-    """Raised when an operational lifecycle command cannot complete safely."""
-
-
-def _secure_directory(path: Path) -> None:
-    reject_symlink(path, "storage directory")
-    try:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-    except OSError as exc:
-        raise LifecycleError("storage directory is not safe") from exc
-    if path.is_symlink() or not path.is_dir():
-        raise LifecycleError("storage directory is not safe")
-    os.chmod(path, 0o700)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with path.open("rb") as handle:
-            for block in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(block)
-    except OSError as exc:
-        raise LifecycleError("Unable to inspect lifecycle file") from exc
-    return digest.hexdigest()
-
-
-def _checkpoint_database(path: Path) -> None:
-    """Checkpoint and remove SQLite WAL sidecars before moving a database file."""
-    try:
-        with _connect(path) as connection:
-            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except sqlite3.DatabaseError as exc:
-        raise LifecycleError("Unable to checkpoint Agent-Vault database") from exc
-    for suffix in ("-wal", "-shm"):
-        sidecar = Path(f"{path}{suffix}")
-        reject_symlink(sidecar, "SQLite sidecar")
-        try:
-            sidecar.unlink(missing_ok=True)
-        except OSError as exc:
-            raise LifecycleError("Unable to remove SQLite sidecar") from exc
+__all__ = [
+    "LifecycleError",
+    "backup",
+    "forget",
+    "migrate",
+    "restore",
+    "rotate_key",
+    "status",
+    "verify",
+]
 
 
-def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(value, handle, sort_keys=True, separators=(",", ":"))
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temporary, path)
-        _fsync_directory(path.parent)
-    except OSError as exc:
-        temporary.unlink(missing_ok=True)
-        raise LifecycleError("Unable to write lifecycle journal") from exc
+# --- Inspection ---------------------------------------------------------------------
 
 
-def _check_integrity(root: Path) -> dict[str, Any]:
-    root = normalize_root(root)
-    storage = repository_dir(root)
-    if not storage.is_dir() or not database_path(root).is_file() or not key_path(root).is_file():
-        raise LifecycleError("Agent-Vault repository is incomplete")
-    for path in (storage, database_path(root), key_path(root)):
-        if path.is_symlink():
-            raise LifecycleError(f"Repository path must not be a symlink: {path.name}")
-    key = load_key(key_path(root))
-    try:
-        with _connect(database_path(root)) as connection:
-            integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-            schema_version = _schema_version(connection)
-            if schema_version not in {"1.0", DATABASE_SCHEMA_VERSION}:
-                raise LifecycleError(f"Unsupported database schema version: {schema_version}")
-            project = _validate_project_row(
-                connection.execute(
-                    "SELECT project_id, name, root_path, created_at FROM project WHERE id = 1"
-                ).fetchone()
-            )
-            rows = connection.execute(
-                "SELECT id, created_at, payload FROM memories ORDER BY created_at DESC, id DESC"
-            ).fetchall()
-    except (sqlite3.DatabaseError, RepositoryError) as exc:
-        if isinstance(exc.__cause__, ValueError):
-            raise exc.__cause__ from exc
-        raise LifecycleError("Agent-Vault database integrity or metadata check failed") from exc
-    if integrity != "ok":
+def _mode(path: Path) -> str:
+    if fs.IS_WINDOWS:  # pragma: windows-only
+        return "owner-only" if fs.permission_problem(path) is None else "shared"
+    return oct(stat.S_IMODE(os.lstat(path).st_mode))  # pragma: posix-only
+
+
+def _git_warnings(root: Path) -> tuple[list[str], list[str]]:
+    tracked = tracked_vault_files(root) or []
+    warnings = [TRACKED_WARNING.format(files=", ".join(tracked[:5]))] if tracked else []
+    return tracked, warnings
+
+
+def check_session(session: Session) -> dict[str, Any]:
+    """Verify everything a session can see; raise on the first fatal problem."""
+    connection = session.connection
+    if db.integrity_problems(connection):
         raise LifecycleError("Agent-Vault database integrity check failed")
-    checked = 0
-    for row in rows:
+    validate_timestamp(session.project["created_at"], "project created_at")
+    columns = "id, created_at, payload" + ("" if session.legacy else ", sort_key, kind_token")
+    has_legacy_index = session.legacy and schema.table_exists(connection, "memory_tags")
+    if has_legacy_index:
+        columns += ", kind_token"
+    tags: dict[str, set[str]] = {}
+    if session.legacy and not has_legacy_index:
+        tag_rows: list[sqlite3.Row] = []
+    else:
+        tag_rows = connection.execute("SELECT memory_id, tag_token FROM memory_tags").fetchall()
+    for row in tag_rows:
+        tags.setdefault(str(row["memory_id"]), set()).add(str(row["tag_token"]))
+    index_problems = 0
+    invalid_text: list[str] = []
+    count = 0
+    for row in connection.execute(f"SELECT {columns} FROM memories"):
         try:
-            memory = _decode_memory(key, row)
+            memory = session.decode(row)
         except RepositoryError as exc:
+            if "does not match the identifier" in str(exc):
+                raise LifecycleError(str(exc)) from exc
             raise LifecycleError(f"Memory {row['id']} failed integrity verification") from exc
         if memory.created_at != row["created_at"]:
-            raise LifecycleError(f"Memory {row['id']} timestamp is inconsistent")
+            raise LifecycleError(f"Memory {memory.id} timestamp is inconsistent")
         validate_timestamp(row["created_at"], "memory row created_at")
-        checked += 1
-    validate_timestamp(project["created_at"], "project created_at")
-    for path in (repository_dir(root), database_path(root), key_path(root)):
-        if path.is_symlink():
-            raise LifecycleError(f"Repository path must not be a symlink: {path.name}")
+        if session.keys is not None:
+            keys = session.keys
+            expected_kind = index_token(keys.index_key, "kind", memory.kind)
+            expected_tags = set(tag_tokens(keys, memory))
+            if row["sort_key"] != canonical_sort_key(memory.created_at):
+                index_problems += 1
+        elif has_legacy_index:
+            expected_kind = search_token(session.master, memory.kind)
+            expected_tags = {search_token(session.master, tag) for tag in memory.tags}
+        else:
+            expected_kind, expected_tags = None, set()
+        if expected_kind is not None:
+            if row["kind_token"] != expected_kind or tags.pop(memory.id, set()) != expected_tags:
+                index_problems += 1
+        try:
+            validate_memory(memory)
+        except ValidationError:
+            invalid_text.append(memory.id)
+        count += 1
+    if any(tags.values()):
+        index_problems += len(tags)
+    if index_problems:
+        raise LifecycleError(
+            f"The search index does not match the encrypted memories ({index_problems} "
+            "problem(s)); run 'agent-vault verify --repair' to rebuild it from the payloads"
+        )
+    warnings = []
+    if invalid_text:
+        warnings.append(
+            f"{len(invalid_text)} memory(ies) recorded by an older version contain characters "
+            "that new input rejects; fetch escapes them. Remove them with 'agent-vault forget' "
+            "if they are not needed: " + ", ".join(invalid_text[:10])
+        )
     return {
         "status": "ok",
-        "schema_version": schema_version,
-        "project_id": project["project_id"],
-        "memory_count": checked,
-        "database_integrity": integrity,
-        "key_permissions": oct(stat.S_IMODE(key_path(root).stat().st_mode)),
-        "database_permissions": oct(stat.S_IMODE(database_path(root).stat().st_mode)),
+        "schema_version": schema.format_version(session.version),
+        "project_id": session.project["project_id"],
+        "memory_count": count,
+        "database_integrity": "ok",
+        "key_permissions": _mode(session.key_source),
+        "database_permissions": _mode(session.paths.db),
+        "warnings": warnings,
     }
 
 
 def status(root: Path) -> dict[str, Any]:
-    """Return non-sensitive repository state without decrypting memory content."""
-    root = normalize_root(root)
-    storage = repository_dir(root)
-    db = database_path(root)
-    secret = key_path(root)
+    """Report repository state without decrypting memory content."""
+    paths = vault_paths(root)
     result: dict[str, Any] = {
         "initialized": False,
-        "root_path": str(root),
-        "storage_path": str(storage),
-        "database_exists": db.is_file(),
-        "key_exists": secret.is_file(),
+        "root_path": str(paths.root),
+        "storage_path": str(paths.storage),
+        "database_exists": paths.db.is_file(),
+        "key_exists": paths.key.is_file(),
+        "interrupted_restore": [path.name for path in legacy_restore_leftovers(paths.root)],
+        "incomplete_initializations": [path.name for path in root_temp_dirs(paths.root)],
     }
-    if not storage.exists():
+    if result["interrupted_restore"]:
+        result["repair"] = f"agent-vault verify --repair {paths.root}"
+    if not paths.storage.exists() and not fs.is_link(paths.storage):
         return result
-    if storage.is_symlink() or not storage.is_dir():
+    if fs.is_link(paths.storage) or not paths.storage.is_dir():
         raise LifecycleError("Agent-Vault storage path is not a safe directory")
-    if db.is_file() and secret.is_file():
-        ensure_initialized(root)
-        with _connect(db) as connection:
-            schema_version = _schema_version(connection)
+    has_key = paths.key.is_file() or paths.pending_key.is_file()
+    if not paths.db.is_file() or not has_key:
+        return result
+    with open_vault(paths, write=False) as session:
         result.update(
             {
                 "initialized": True,
-                "schema_version": schema_version,
-                "memory_count": memory_count(root),
+                "key_exists": True,
+                "schema_version": schema.format_version(session.version),
+                "memory_count": count_memories(session),
+                "migration_needed": session.legacy,
+                "key_switch_pending": session.key_source == paths.pending_key,
             }
         )
+    tracked, warnings = _git_warnings(paths.root)
+    result["automatic_backups"] = [path.name for path in automatic_backups(paths)]
+    result["git_tracked_files"] = tracked
+    result["git_ignored"] = (paths.storage / fs.GITIGNORE_NAME).is_file()
+    result["warnings"] = warnings
     return result
 
 
-def verify(root: Path) -> dict[str, Any]:
-    """Validate key, schema, SQLite integrity, metadata, and every ciphertext row."""
-    return _check_integrity(normalize_root(root))
+def verify(root: Path, *, repair: bool = False) -> dict[str, Any]:
+    """Verify the key, schema, SQLite integrity, every payload and the search index."""
+    if repair:
+        return _repair(root)
+    paths = vault_paths(root)
+    with open_vault(paths, write=False) as session:
+        report = check_session(session)
+        if session.legacy:
+            report["warnings"].append(
+                "This vault uses the 1.0.0 format; the next write (or 'agent-vault migrate') "
+                "upgrades it after taking an automatic backup"
+            )
+    _, git_warnings = _git_warnings(paths.root)
+    report["warnings"] += git_warnings
+    try:
+        if os.lstat(paths.key).st_nlink > 1:
+            report["warnings"].append(
+                "The key file has other hard links; another path can read or replace it"
+            )
+    except OSError:
+        pass
+    backups = automatic_backups(paths)
+    if backups:
+        report["warnings"].append(
+            f"{len(backups)} automatic backup(s) in {paths.backups} contain the key and memories; "
+            "delete them once they are no longer needed"
+        )
+    return report
+
+
+def _rebuild_index(session: Session) -> int:
+    """Recompute kind tokens, sort keys and tag tokens from the payloads."""
+    keys = session.current_keys
+    connection = session.connection
+    changed = 0
+    with db.transaction(connection):
+        existing: dict[str, set[str]] = {}
+        for row in connection.execute("SELECT memory_id, tag_token FROM memory_tags").fetchall():
+            existing.setdefault(str(row[0]), set()).add(str(row[1]))
+        rows = connection.execute(
+            "SELECT id, created_at, payload, sort_key, kind_token FROM memories"
+        ).fetchall()
+        valid_ids = set()
+        for row in rows:
+            memory = session.decode(row)
+            valid_ids.add(memory.id)
+            kind = index_token(keys.index_key, "kind", memory.kind)
+            sort_key = canonical_sort_key(memory.created_at)
+            if row["kind_token"] != kind or row["sort_key"] != sort_key:
+                connection.execute(
+                    "UPDATE memories SET kind_token = ?, sort_key = ? WHERE id = ?",
+                    (kind, sort_key, memory.id),
+                )
+                changed += 1
+            if existing.get(memory.id, set()) != set(tag_tokens(keys, memory)):
+                connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory.id,))
+                insert_tags(connection, keys, memory)
+                changed += 1
+        stray = [memory_id for memory_id in existing if memory_id not in valid_ids]
+        for memory_id in stray:
+            connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+        changed += len(stray)
+    return changed
+
+
+def _repair(root: Path) -> dict[str, Any]:
+    paths = vault_paths(root)
+    actions: list[str] = []
+    if not paths.storage.exists() and legacy_restore_leftovers(paths.root):
+        restored_from, kept = recover_restore(paths.root)
+        actions.append(
+            f"put back the vault that an interrupted 1.0.0 restore had moved to {restored_from}"
+        )
+        if kept:
+            actions.append(
+                "kept other restore leftovers (made Git-ignored): "
+                + ", ".join(Path(item).name for item in kept)
+            )
+    if not paths.storage.exists():
+        raise RepositoryError(
+            f"Agent-Vault is not initialized at {paths.root}. Run 'agent-vault init' first."
+        )
+    with VaultLock(paths.storage, exclusive=True):
+        had_rotation = bool(legacy_rotation_dirs(paths))
+        protect_storage(paths)
+        recover(paths)
+        if had_rotation:
+            actions.append("resolved an interrupted 1.0.0 key rotation")
+        migration = migrate_locked(paths)
+        if migration["status"] == "migrated":
+            actions.append(
+                f"migrated schema {migration['from']} to 2.0 (backup: {migration['backup']})"
+            )
+        with _session(paths, exclusive=True) as session:
+            changed = _rebuild_index(session)
+            if changed:
+                actions.append(
+                    f"rebuilt {changed} search index entr(y/ies) from the encrypted payloads"
+                )
+    report = verify(paths.root)
+    report["repaired"] = actions
+    return report
 
 
 def migrate(root: Path) -> dict[str, Any]:
-    """Migrate an older repository schema without exposing or replacing payloads."""
+    """Migrate an older repository after an automatic, verified backup."""
+    paths = vault_paths(root)
+    with open_vault(paths, write=True, migrate=False):
+        pass
     try:
-        return upgrade_schema(normalize_root(root))
-    except (OSError, sqlite3.DatabaseError, ValueError) as exc:
-        raise LifecycleError("Migration failed; no changes were committed") from exc
+        with VaultLock(paths.storage, exclusive=True):
+            return dict(migrate_locked(paths))
+    except RepositoryError as exc:
+        if "migration failed" in str(exc).lower():
+            raise LifecycleError(str(exc)) from exc
+        raise
 
 
-def _sqlite_snapshot(root: Path, destination: Path, *, locked: bool = False) -> bytes:
-    """Snapshot the database with a consistent read transaction."""
-    if locked:
-        return _sqlite_snapshot_unlocked(root, destination)
-    with repository_lock(root, exclusive=False):
-        return _sqlite_snapshot_unlocked(root, destination)
+# --- Backup -------------------------------------------------------------------------
 
 
-def _sqlite_snapshot_unlocked(root: Path, destination: Path) -> bytes:
-    with _connect(database_path(root)) as source:
-        source.execute("BEGIN")
-        try:
-            key = load_key(key_path(root))
-            target = sqlite3.connect(destination, timeout=5.0)
-            try:
-                source.backup(target)
-            finally:
-                target.close()
-            source.commit()
-        except BaseException:
-            source.rollback()
-            raise
-    _harden_file(destination)
-    return key
+def _refuse_vault_destination(part: str) -> LifecycleError:
+    return LifecycleError(
+        f"Refusing to write a backup inside an Agent-Vault directory ({part}): it could replace "
+        "the key or database and would be lost together with the vault. Choose a location "
+        "outside .agentvault."
+    )
 
 
-def _validate_repository_files(
-    database: Path,
-    key_file: Path,
-    manifest: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Validate a database/key pair, decrypting and validating every payload."""
-    reject_symlink(database, "database file")
-    reject_symlink(key_file, "key file")
-    _harden_file(database)
-    _harden_file(key_file)
-    try:
-        key = load_key(key_file)
-    except (OSError, ValueError, RepositoryError) as exc:
-        raise LifecycleError("Repository key is invalid or unreadable") from exc
-    try:
-        with _connect(database) as connection:
-            integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-            if integrity != "ok":
-                raise LifecycleError("Database failed integrity verification")
-            schema_version = _schema_version(connection)
-            if schema_version != DATABASE_SCHEMA_VERSION:
-                raise LifecycleError(
-                    "Database must be migrated before it can be archived or restored"
-                )
-            project = _validate_project_row(
-                connection.execute(
-                    "SELECT project_id, name, root_path, created_at FROM project WHERE id = 1"
-                ).fetchone()
+def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
+    """Refuse destinations inside any vault directory, however they are spelled."""
+    candidate = Path(archive).expanduser()
+    resolved = validate_archive_path(candidate)
+    absolute = Path(os.path.abspath(candidate))
+    for spelling in (absolute, resolved):
+        for part in spelling.parts:
+            folded = part.casefold()
+            if folded == ".agentvault" or folded.startswith(".agentvault."):
+                raise _refuse_vault_destination(part)
+    for ancestor in (resolved.parent, *resolved.parent.parents):
+        if ancestor.exists() and fs.same_file(ancestor, paths.storage):
+            raise _refuse_vault_destination(ancestor.name)
+    if os.path.lexists(resolved):
+        info = os.stat(resolved)
+        if info.st_nlink > 1:
+            raise LifecycleError(
+                "Refusing to replace a backup destination that has other hard links; one of "
+                "them could be a vault file"
             )
-            rows = connection.execute(
-                "SELECT id, created_at, payload FROM memories ORDER BY created_at DESC, id DESC"
-            ).fetchall()
-            for row in rows:
-                memory = _decode_memory(key, row)
-                if memory.created_at != row["created_at"]:
-                    raise LifecycleError(f"Memory {row['id']} timestamp is inconsistent")
-    except (sqlite3.DatabaseError, RepositoryError) as exc:
-        raise LifecycleError("Database or encrypted payload failed integrity verification") from exc
-    result = {
-        "project_id": project["project_id"],
-        "schema_version": schema_version,
-        "memory_count": len(rows),
-        "database_sha256": _sha256(database),
-        "key_sha256": _sha256(key_file),
-    }
-    if manifest is not None:
-        expected = {
-            "project_id": manifest.get("project_id"),
-            "schema_version": manifest.get("schema_version"),
-            "memory_count": manifest.get("memory_count"),
-            "database_sha256": manifest.get("database_sha256"),
-            "key_sha256": manifest.get("key_sha256"),
-        }
-        if expected != result:
-            raise LifecycleError("Backup manifest does not match staged repository content")
-    return result
+        for vault_file in (paths.db, paths.key, paths.pending_key):
+            if vault_file.exists() and fs.same_file(resolved, vault_file):
+                raise _refuse_vault_destination(vault_file.name)
+    return resolved
 
 
 def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
-    """Create a consistent, integrity-bound ZIP backup containing the database and key."""
-    root = normalize_root(root)
-    upgrade_schema(root)
-    verify(root)
-    archive = validate_archive_path(archive)
-    if archive.exists() and not overwrite:
-        raise LifecycleError(f"Backup archive already exists: {archive}")
-    archive.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if archive.parent.is_symlink():
-        raise LifecycleError("Backup destination directory must not be a symlink")
-    temporary_dir = Path(tempfile.mkdtemp(prefix="agent-vault-backup-", dir=archive.parent))
-    temporary_archive = archive.parent / f".{archive.name}.{uuid.uuid4().hex}.tmp"
-    manifest: dict[str, Any]
+    """Create a verified backup archive containing the database and its key."""
+    paths = vault_paths(root)
+    destination = check_backup_destination(archive, paths)
+    if os.path.lexists(destination) and not overwrite:
+        raise LifecycleError(f"Backup archive already exists: {destination}")
     try:
-        snapshot = temporary_dir / DATABASE_FILENAME
-        key = _sqlite_snapshot(root, snapshot)
-        key_file = temporary_dir / KEY_FILENAME
-        key_file.write_bytes(key)
-        os.chmod(key_file, 0o600)
-        staged = _validate_repository_files(snapshot, key_file)
-        manifest = {
-            "format": ARCHIVE_FORMAT,
-            "version": ARCHIVE_VERSION,
-            "created_at": utc_now(),
-            **staged,
-        }
-        with zipfile.ZipFile(temporary_archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
-            bundle.writestr("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8"))
-            bundle.write(snapshot, DATABASE_FILENAME)
-            bundle.write(key_file, KEY_FILENAME)
-        os.chmod(temporary_archive, 0o600)
-        _fsync_directory(archive.parent)
-        os.replace(temporary_archive, archive)
-        _harden_file(archive)
-        _fsync_directory(archive.parent)
-    except (
-        OSError,
-        sqlite3.DatabaseError,
-        ValueError,
-        RepositoryError,
-        zipfile.BadZipFile,
-        LifecycleError,
-    ) as exc:
-        raise (
-            exc
-            if isinstance(exc, LifecycleError)
-            else LifecycleError("Unable to create backup archive")
-        ) from exc
-    finally:
-        shutil.rmtree(temporary_dir, ignore_errors=True)
-        if temporary_archive.exists():
-            temporary_archive.unlink(missing_ok=True)
-    return {
+        destination.parent.mkdir(mode=fs.PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+    except OSError as exc:
+        raise LifecycleError("Unable to create the backup destination directory") from exc
+    with open_vault(paths, write=False) as session:
+        check_session(session)
+        scratch = Path(
+            tempfile.mkdtemp(prefix=f".{destination.name}.snapshot-", dir=destination.parent)
+        )
+        try:
+            fs.ensure_self_ignoring(scratch)
+            snapshot = scratch / DATABASE_FILENAME
+            snapshot_database(paths.db, snapshot)
+            manifest = build_manifest(snapshot, session.master)
+            write_archive(destination, snapshot, session.master, manifest, overwrite=overwrite)
+        except (OSError, sqlite3.Error) as exc:
+            raise LifecycleError("Unable to create backup archive") from exc
+        finally:
+            fs.remove_tree(scratch)
+    result: dict[str, Any] = {
         "status": "backed-up",
-        "archive": str(archive),
+        "archive": str(destination),
         "memory_count": manifest["memory_count"],
         "project_id": manifest["project_id"],
+        "format_version": manifest["version"],
+        "warnings": [],
     }
+    if exposed_to_git(destination):
+        result["warnings"].append(
+            "The archive is inside a Git work tree and is not ignored. It contains the key: do "
+            "not commit it; move it outside the repository or add it to .gitignore."
+        )
+    return result
 
 
-def _read_archive(archive: Path, staging: Path) -> dict[str, Any]:
-    """Extract an allowlisted archive with duplicate, size, and regular-file checks."""
+# --- Restore ------------------------------------------------------------------------
+
+
+def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
+    """Extract, check and verify an archive into ``staging``; migrate it to schema 2.0."""
     try:
-        with zipfile.ZipFile(archive) as bundle:
-            infos = bundle.infolist()
-            names = [info.filename for info in infos]
-            required = {"manifest.json", DATABASE_FILENAME, KEY_FILENAME}
-            if len(names) != len(set(names)) or set(names) != required:
-                raise LifecycleError(
-                    "Backup archive contains unexpected, duplicate, or missing files"
-                )
-            total_size = 0
-            for info in infos:
-                name = info.filename
-                mode = (info.external_attr >> 16) & 0o170000
-                if (
-                    not name
-                    or Path(name).name != name
-                    or name.endswith("/")
-                    or (mode and mode != stat.S_IFREG)
-                    or info.file_size > MAX_ARCHIVE_MEMBER_SIZE
-                    or info.compress_size == 0
-                    or info.file_size > info.compress_size * 1000
-                ):
-                    raise LifecycleError("Backup archive contains an unsafe member")
-                total_size += info.file_size
-                if total_size > MAX_ARCHIVE_TOTAL_SIZE:
-                    raise LifecycleError("Backup archive is too large")
-                target = staging / name
-                data = bundle.read(info)
-                if len(data) != info.file_size:
-                    raise LifecycleError("Backup archive member size is inconsistent")
-                with target.open("xb") as handle:
-                    handle.write(data)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.chmod(target, 0o600)
-            manifest_path = staging / "manifest.json"
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if not isinstance(manifest, dict):
-                raise LifecycleError("Backup manifest must be a JSON object")
-            if (
-                manifest.get("format") != ARCHIVE_FORMAT
-                or manifest.get("version") != ARCHIVE_VERSION
-            ):
-                raise LifecycleError("Unsupported Agent-Vault backup format")
-            for field in (
-                "project_id",
-                "schema_version",
-                "database_sha256",
-                "key_sha256",
-            ):
-                if not isinstance(manifest.get(field), str) or not manifest[field]:
-                    raise LifecycleError("Backup manifest is missing required integrity metadata")
-            if not isinstance(manifest.get("memory_count"), int) or manifest["memory_count"] < 0:
-                raise LifecycleError("Backup manifest memory count is invalid")
-            created_at = manifest.get("created_at")
-            if not isinstance(created_at, str):
-                raise LifecycleError("Backup manifest timestamp is invalid")
-            try:
-                validate_timestamp(created_at, "backup created_at")
-            except ValueError as exc:
-                raise LifecycleError("Backup manifest timestamp is invalid") from exc
-            for digest_name in ("database_sha256", "key_sha256"):
-                digest = manifest[digest_name]
-                if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
-                    raise LifecycleError("Backup manifest integrity metadata is invalid")
-            return manifest
-    except (OSError, KeyError, json.JSONDecodeError, zipfile.BadZipFile) as exc:
-        raise LifecycleError("Backup archive is invalid") from exc
+        with zipfile.ZipFile(source) as bundle:
+            infos = inspect_archive(bundle)
+            declared = sum(info.file_size for info in infos.values())
+            if fs.free_bytes(staging) < declared + FREE_SPACE_MARGIN:
+                raise LifecycleError("Not enough free space to restore this backup")
+            manifest = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
+            db_digest, _ = stream_member(
+                bundle, infos[DATABASE_FILENAME], staging / DATABASE_FILENAME
+            )
+            key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], staging / KEY_FILENAME)
+    except AgentVaultError:
+        raise
+    except ARCHIVE_ERRORS as exc:
+        raise LifecycleError("Backup archive is invalid or damaged") from exc
+    except OSError as exc:
+        raise LifecycleError("Backup archive could not be read") from exc
+    if db_digest != manifest["database_sha256"] or key_digest != manifest["key_sha256"]:
+        raise LifecycleError("Backup manifest does not match staged repository content")
+    master = load_key(staging / KEY_FILENAME)
+    try:
+        summary = summarize_database(staging / DATABASE_FILENAME, master)
+    except RepositoryError as exc:
+        raise LifecycleError("Database or encrypted payload failed integrity verification") from exc
+    expected = (manifest["project_id"], manifest["schema_version"], manifest["memory_count"])
+    if (summary.project_id, summary.schema_version, summary.memory_count) != expected or (
+        manifest.get("key_id") not in (None, summary.key_id)
+    ):
+        raise LifecycleError("Backup manifest does not match staged repository content")
+    migrate_database(staging / DATABASE_FILENAME, master, root_path=str(root))
+    with db.connect(staging / DATABASE_FILENAME) as connection:
+        db.set_rollback_journal(connection)
+        with db.transaction(connection):
+            connection.execute("UPDATE project SET root_path = ? WHERE id = 1", (str(root),))
+    migrated = summarize_database(staging / DATABASE_FILENAME, master)
+    if migrated.memory_count != manifest["memory_count"]:
+        raise LifecycleError("Restored memory count does not match backup manifest")
+    fs.harden_file(staging / DATABASE_FILENAME)
+    return manifest
+
+
+def _preserve_current(paths: VaultPaths) -> str | None:
+    """Keep the vault being replaced: a verified backup, or a raw copy if it is damaged."""
+    if not paths.db.is_file():
+        return None
+    try:
+        with db.connect(paths.db, read_only=True) as connection:
+            version = schema.check_supported(schema.read_version(connection))
+            if version == schema.CURRENT_VERSION:
+                master, _ = resolve_key(paths, stored_key_id(connection))
+            else:
+                master = load_key(paths.key)
+        return str(write_internal_backup(paths, master, "pre-restore"))
+    except (AgentVaultError, OSError, sqlite3.Error):
+        pass
+    fs.make_private_dir(paths.backups, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    raw = paths.backups / f"pre-restore-unverified-{stamp}-{uuid.uuid4().hex[:8]}"
+    fs.make_private_dir(raw)
+    for path in (
+        paths.db,
+        paths.key,
+        paths.pending_key,
+        *(Path(f"{paths.db}{s}") for s in SIDECAR_SUFFIXES),
+    ):
+        if path.is_file() and not fs.is_link(path):
+            shutil.copyfile(path, raw / path.name)
+            fs.harden_file(raw / path.name)
+    for directory in legacy_rotation_dirs(paths):
+        os.replace(directory, raw / directory.name)
+    fs.fsync_dir(raw)
+    fs.fsync_dir(paths.backups)
+    return str(raw)
+
+
+def _release_sidecars(paths: VaultPaths) -> None:
+    """Make sure no journal or WAL of the old database can pair with the new one."""
+    sidecars = [Path(f"{paths.db}{suffix}") for suffix in SIDECAR_SUFFIXES]
+    if any(path.exists() for path in sidecars):
+        try:
+            with db.connect(paths.db) as connection:
+                db.set_rollback_journal(connection)
+        except AgentVaultError:
+            pass
+    for path in sidecars:
+        if path.exists():
+            path.unlink()
+    fs.fsync_dir(paths.storage)
+
+
+def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
+    refuse_legacy_leftovers(paths.root)
+    temporary: Path | None = make_root_temp_dir(paths.root)
+    try:
+        assert temporary is not None
+        manifest = _stage(source, temporary, paths.root)
+        install_root_temp_dir(temporary, paths)
+        temporary = None
+    finally:
+        if temporary is not None and temporary.exists():
+            fs.remove_tree(temporary)
+    return manifest
+
+
+def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str | None]:
+    with VaultLock(paths.storage, exclusive=True):
+        protect_storage(paths)
+        try:
+            recover(paths)
+        except AgentVaultError:
+            pass  # The vault being replaced may be damaged; it is preserved below.
+        staging = paths.storage / f"{STAGING_PREFIX}{uuid.uuid4().hex}"
+        fs.make_private_dir(staging)
+        try:
+            manifest = _stage(source, staging, paths.root)
+            preserved = _preserve_current(paths)
+            fs.durable_step("restore.preserved")
+            fs.write_atomic(paths.pending_key, load_key(staging / KEY_FILENAME))
+            fs.durable_step("restore.pending-key-written")
+            _release_sidecars(paths)
+            fs.replace_durably(staging / DATABASE_FILENAME, paths.db)
+            fs.durable_step("restore.database-switched")
+            fs.replace_durably(paths.pending_key, paths.key)
+            fs.durable_step("restore.key-installed")
+        finally:
+            fs.remove_tree(staging)
+    return manifest, preserved
 
 
 def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
-    """Validate every staged byte and atomically install a backup repository."""
+    """Verify an archive completely, then install it with one atomic switch."""
     root = normalize_root(root, must_exist=False)
-    archive = validate_archive_path(archive)
-    if not archive.is_file():
-        raise LifecycleError(f"Backup archive does not exist: {archive}")
-    storage = repository_dir(root)
-    if storage.is_symlink():
+    paths = VaultPaths(root)
+    source = validate_archive_path(archive)
+    if not source.is_file():
+        raise LifecycleError(f"Backup archive does not exist: {source}")
+    if fs.is_link(paths.storage):
         raise LifecycleError("Restore destination storage path must not be a symlink")
-    if storage.exists() and not overwrite:
-        raise LifecycleError("Repository already exists; use --force to replace it")
-    staging = root / f".agentvault.restore-{uuid.uuid4().hex}"
-    previous = root / f".agentvault.previous-{uuid.uuid4().hex}"
-    installed = False
-    previous_moved = False
-    manifest: dict[str, Any] = {}
-    try:
-        _secure_directory(staging)
-        manifest = _read_archive(archive, staging)
-        _validate_repository_files(staging / DATABASE_FILENAME, staging / KEY_FILENAME, manifest)
-        if storage.exists():
-            os.replace(storage, previous)
-            previous_moved = True
-            _fsync_directory(root)
-        os.replace(staging, storage)
-        installed = True
-        _fsync_directory(root)
-        verified = _check_integrity(root)
-        if verified["memory_count"] != manifest["memory_count"]:
-            raise LifecycleError("Restored memory count does not match backup manifest")
-        if previous_moved:
-            shutil.rmtree(previous, ignore_errors=False)
-        _fsync_directory(root)
-    except (OSError, sqlite3.DatabaseError, ValueError, RepositoryError, LifecycleError) as exc:
+    if not root.exists():
         try:
-            if installed and storage.exists() and not storage.is_symlink():
-                shutil.rmtree(storage, ignore_errors=False)
-            if previous_moved and previous.exists():
-                os.replace(previous, storage)
-                _fsync_directory(root)
-            elif staging.exists() and not staging.is_symlink():
-                shutil.rmtree(staging, ignore_errors=True)
-        except OSError as rollback_exc:
-            raise LifecycleError(
-                "Restore failed and automatic rollback also failed"
-            ) from rollback_exc
-        raise (
-            exc
-            if isinstance(exc, LifecycleError)
-            else LifecycleError("Unable to restore backup archive")
-        ) from exc
-    return {
+            root.mkdir(mode=0o755)
+        except OSError as exc:
+            raise LifecycleError("Unable to create the restore destination directory") from exc
+    preserved: str | None = None
+    if paths.storage.exists():
+        if not overwrite:
+            raise LifecycleError("Repository already exists; use --force to replace it")
+        manifest, preserved = _restore_over(paths, source)
+    else:
+        manifest = _restore_new(paths, source)
+    with open_vault(paths, write=False) as session:
+        verified = check_session(session)
+    if verified["memory_count"] != manifest["memory_count"]:
+        raise LifecycleError("Restored memory count does not match backup manifest")
+    result: dict[str, Any] = {
         "status": "restored",
-        "archive": str(archive),
+        "archive": str(source),
         "memory_count": manifest["memory_count"],
         "project_id": manifest["project_id"],
     }
+    if preserved is not None:
+        result["previous_vault_backup"] = preserved
+    return result
+
+
+# --- Rotation and deletion ---------------------------------------------------------
 
 
 def rotate_key(root: Path) -> dict[str, Any]:
-    root = normalize_root(root)
-    with repository_lock(root):
-        return _rotate_key_locked(root)
-
-
-def _rotate_key_locked(root: Path) -> dict[str, Any]:
-    """Re-encrypt every memory using a journaled database/key replacement protocol."""
-    root = normalize_root(root)
-    ensure_initialized(root)
-    upgrade_schema(root)
-    try:
-        verify(root)
-    except (LifecycleError, ValueError, RepositoryError) as exc:
-        raise LifecycleError(
-            "Key rotation failed; the original key and payloads were preserved"
-        ) from exc
-    storage = repository_dir(root)
-    journal = storage / f".rotation-{uuid.uuid4().hex}"
-    new_key_path = journal / "new.key"
-    new_db_path = journal / "new.db"
-    old_db_path = journal / "old.db"
-    old_key_path = journal / "old.key"
-    journal_path = journal / "journal.json"
-    prepared = False
-    try:
-        _secure_directory(journal)
-        _write_json_atomic(
-            journal_path,
-            {"state": "prepared", "created_at": utc_now(), "memory_count": 0},
-        )
-        prepared = True
-        create_key(new_key_path)
-        new_key = load_key(new_key_path)
-        _checkpoint_database(database_path(root))
-        old_key = load_key(key_path(root))
-        shutil.copy2(database_path(root), old_db_path)
-        shutil.copy2(key_path(root), old_key_path)
-        _harden_file(old_db_path)
-        _harden_file(old_key_path)
-        _sqlite_snapshot(root, new_db_path, locked=True)
-        _checkpoint_database(new_db_path)
-        _harden_file(new_db_path)
-        with _connect(new_db_path) as connection:
-            connection.execute("BEGIN IMMEDIATE")
-            rows = connection.execute("SELECT id, payload FROM memories").fetchall()
-            for row in rows:
-                plaintext = decrypt(old_key, row["payload"])
-                updated = encrypt(new_key, plaintext)
+    """Re-encrypt every memory under a new key, switching keys in one commit."""
+    with open_vault(root, write=True) as session:
+        try:
+            check_session(session)
+        except (AgentVaultError, ValueError) as exc:
+            raise LifecycleError(
+                "Key rotation failed; the original key and payloads were preserved"
+            ) from exc
+        paths = session.paths
+        connection = session.connection
+        new_master = generate_key()
+        new_keys = derive_keys(new_master)
+        fs.write_atomic(paths.pending_key, new_master)
+        fs.durable_step("rotate.pending-key-written")
+        count = 0
+        try:
+            with db.transaction(connection):
+                rows = connection.execute("SELECT id, payload FROM memories")
+                for row in rows.fetchall():
+                    memory = session.decode(row)
+                    connection.execute(
+                        "UPDATE memories SET payload = ?, kind_token = ? WHERE id = ?",
+                        (
+                            encode_payload(new_keys, memory),
+                            index_token(new_keys.index_key, "kind", memory.kind),
+                            memory.id,
+                        ),
+                    )
+                    connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory.id,))
+                    insert_tags(connection, new_keys, memory)
+                    count += 1
                 connection.execute(
-                    "UPDATE memories SET payload = ? WHERE id = ?", (updated, row["id"])
+                    "UPDATE metadata SET value = ? WHERE key = 'key_id'", (new_keys.key_id,)
                 )
-            connection.commit()
-        _checkpoint_database(new_db_path)
-        _validate_repository_files(new_db_path, new_key_path)
-        _write_json_atomic(
-            journal_path,
-            {"state": "prepared", "created_at": utc_now(), "memory_count": len(rows)},
-        )
-        os.replace(database_path(root), old_db_path.with_name("live.db"))
-        os.replace(new_db_path, database_path(root))
-        _fsync_directory(storage)
-        os.replace(key_path(root), old_key_path.with_name("live.key"))
-        os.replace(new_key_path, key_path(root))
-        _fsync_directory(storage)
-        _validate_repository_files(database_path(root), key_path(root))
-        _write_json_atomic(
-            journal_path,
-            {"state": "committed", "created_at": utc_now(), "memory_count": len(rows)},
-        )
-        shutil.rmtree(journal, ignore_errors=False)
-        _fsync_directory(storage)
-    except (OSError, sqlite3.DatabaseError, ValueError, LifecycleError) as exc:
-        if prepared:
+        except BaseException:
             try:
-                from .storage import _recover_pending_rotations
+                paths.pending_key.unlink()
+            except OSError:
+                pass
+            raise
+        fs.durable_step("rotate.committed")
+        for row in connection.execute("SELECT id, payload FROM memories").fetchall():
+            decode_row(row, master=new_master, keys=new_keys)
+        fs.replace_durably(paths.pending_key, paths.key)
+        fs.durable_step("rotate.key-installed")
+    return {"status": "rotated", "memory_count": count}
 
-                _recover_pending_rotations(root)
-            except Exception as recovery_exc:
-                raise LifecycleError(
-                    "Key rotation failed and recovery requires manual intervention"
-                ) from recovery_exc
-        else:
-            shutil.rmtree(journal, ignore_errors=True)
-        raise (
-            exc
-            if isinstance(exc, LifecycleError)
-            else LifecycleError("Key rotation failed; the original key and payloads were preserved")
-        ) from exc
-    return {"status": "rotated", "memory_count": len(rows)}
+
+def forget(root: Path, memory_id: str) -> dict[str, Any]:
+    """Delete one memory and its index rows, overwriting the freed database space."""
+    memory_id = validate_memory_id(memory_id)
+    with open_vault(root, write=True) as session:
+        connection = session.connection
+        if (
+            connection.execute("SELECT 1 FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            is None
+        ):
+            raise LifecycleError(f"No memory with id {memory_id} exists in this vault")
+        with db.transaction(connection):
+            connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+            connection.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        fs.durable_step("forget.committed")
+        remaining = count_memories(session)
+        backups = [path.name for path in automatic_backups(session.paths)]
+    return {
+        "status": "forgotten",
+        "id": memory_id,
+        "memory_count": remaining,
+        "automatic_backups": backups,
+        "note": (
+            "Removed from the live database; freed pages are overwritten with zeros. Backups "
+            "made earlier (including automatic backups listed here) still contain it, and on "
+            "SSDs or copy-on-write file systems old copies may remain physically until the "
+            "storage reuses them."
+        ),
+    }

@@ -1,0 +1,59 @@
+"""Terminal-safe output.
+
+* JSON goes to standard output as UTF-8 bytes regardless of the console code
+  page or ``PYTHONIOENCODING``, so non-ASCII content never fails to print.
+* Characters that terminals act on (C1 controls such as U+009B CSI, bidi
+  overrides and isolates, line/paragraph separators) and lone surrogates kept
+  from 1.0.0 data are written as JSON ``\\uXXXX`` escapes. The JSON value is
+  unchanged; only its spelling is safer to display.
+* Error messages on standard error get the same treatment, using ``\\x``/``\\u``
+  escapes, because they can echo paths or identifiers.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from typing import Any, TextIO
+
+_UNSAFE_IN_JSON = re.compile("[\u0080-\u009f؜‎‏  ‪-‮⁦-⁩\ud800-\udfff]")
+_UNSAFE_IN_TEXT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩\ud800-\udfff]")
+
+
+def render_json(value: Any, *, pretty: bool = False) -> str:
+    text = json.dumps(value, indent=2 if pretty else None, ensure_ascii=False)
+    return _UNSAFE_IN_JSON.sub(lambda match: f"\\u{ord(match.group()):04x}", text)
+
+
+def _escape_text(match: re.Match[str]) -> str:
+    code = ord(match.group())
+    return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+
+def safe_text(text: str) -> str:
+    return _UNSAFE_IN_TEXT.sub(_escape_text, text)
+
+
+def _write(stream: TextIO, text: str) -> None:
+    data = text.encode("utf-8")
+    buffer = getattr(stream, "buffer", None)
+    stream.flush()
+    if buffer is not None:
+        buffer.write(data)
+        buffer.flush()
+    else:
+        stream.write(data.decode("utf-8"))
+        stream.flush()
+
+
+def emit_json(value: Any, *, pretty: bool = False) -> None:
+    _write(sys.stdout, render_json(value, pretty=pretty) + "\n")
+
+
+def emit_error(message: str) -> None:
+    _write(sys.stderr, f"agent-vault: error: {safe_text(message)}\n")
+
+
+def emit_warning(message: str) -> None:
+    _write(sys.stderr, f"agent-vault: warning: {safe_text(message)}\n")

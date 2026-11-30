@@ -82,6 +82,11 @@ LEGACY_RESTORE_PREFIX = ".agentvault.restore-"
 SIDECAR_SUFFIXES = ("-wal", "-shm", "-journal")
 
 _TEMP_FILE = re.compile(r"\..+\.[0-9a-f]{16}\.tmp")
+
+# Things the person running a command should be told that are not part of its
+# JSON result (for example that a write upgraded the vault's format). The CLI
+# prints and clears them after each command.
+NOTICES: list[str] = []
 _KEY_ID = re.compile(r"[0-9a-f]{32}")
 _DISPLAY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
@@ -394,7 +399,13 @@ def open_vault(root: Path | VaultPaths, *, write: bool, migrate: bool = True) ->
             protect_storage(paths)
             recover(paths)
             if migrate:
-                migrate_locked(paths)
+                result = migrate_locked(paths)
+                if result["status"] == "migrated":
+                    NOTICES.append(
+                        f"upgraded this vault from the 1.0.0 format (schema {result['from']}) to "
+                        f"schema 2.0; Agent-Vault 1.0.0 can no longer open it. A verified backup "
+                        f"of the old format is at {result['backup']}"
+                    )
         else:
             _protect_best_effort(paths)
             if legacy_rotation_dirs(paths):

@@ -322,6 +322,13 @@ def run(args: argparse.Namespace) -> int:
     raise UsageError(f"unknown command: {args.command}")
 
 
+def _emit_notices() -> None:
+    from . import vault
+
+    while vault.NOTICES:
+        emit_warning(vault.NOTICES.pop(0))
+
+
 def _silence_stdout() -> None:
     """After a broken pipe, stop Python from complaining again at shutdown."""
     try:
@@ -332,6 +339,13 @@ def _silence_stdout() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    finally:
+        _emit_notices()
+
+
+def _main(argv: list[str] | None) -> int:
     try:
         args = build_parser().parse_args(argv)
         return run(args)

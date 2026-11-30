@@ -338,3 +338,15 @@ def test_broken_pipe_is_quiet(tmp_path: Path) -> None:
     )
     assert "Traceback" not in result.stderr
     assert "BrokenPipeError" not in result.stderr
+
+
+def test_a_write_that_upgrades_a_1_0_0_vault_says_so(tmp_path: Path) -> None:
+    from tests.helpers import copy_fixture
+
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    first = run_cli("record", "after upgrade", "--path", str(root))
+    assert first.returncode == 0, first.stderr
+    assert "upgraded this vault from the 1.0.0 format" in first.stderr
+    assert "pre-migration-1.1-" in first.stderr
+    second = run_cli("record", "again", "--path", str(root))
+    assert second.returncode == 0 and "upgraded" not in second.stderr

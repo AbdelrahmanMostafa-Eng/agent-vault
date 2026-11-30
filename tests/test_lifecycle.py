@@ -31,7 +31,7 @@ from agent_vault.storage import (
 )
 from agent_vault.validation import ValidationError
 from tests.conftest import insert_raw_memory, make_memory, sql
-from tests.helpers import IS_WINDOWS, copy_fixture, fixture_info
+from tests.helpers import IS_WINDOWS, copy_fixture, fixture_info, restrict_tree
 
 posix_only = pytest.mark.skipif(IS_WINDOWS, reason="POSIX symlinks/permissions")
 
@@ -244,6 +244,7 @@ def test_interrupted_rotation_prepared_state_is_recovered(project: Path) -> None
     shutil.copy2(storage / "context.db", journal / "old.db")
     shutil.copy2(storage / "context.key", journal / "old.key")
     (journal / "journal.json").write_text(json.dumps({"state": "prepared", "memory_count": 1}))
+    restrict_tree(journal)
     (storage / "context.db").unlink()
     (storage / "context.key").unlink()
     ensure_initialized(legacy)
@@ -587,9 +588,10 @@ def test_rotation_recovery_manual_intervention_error(tmp_path: Path) -> None:
         connection.execute("DELETE FROM memory_tags WHERE memory_id = 'fixture-0001'")
         connection.execute("DELETE FROM memories WHERE id = 'fixture-0001'")
     connection.close()
+    restrict_tree(journal)
     before = {path.name for path in journal.iterdir()}
     live_before = (storage / "context.db").read_bytes()
-    with pytest.raises(RecoveryRequiredError, match="kept"):
+    with pytest.raises(RecoveryRequiredError, match="disagree"):
         ensure_initialized(root)
     assert {path.name for path in journal.iterdir()} == before
     assert (storage / "context.db").read_bytes() == live_before
@@ -603,6 +605,7 @@ def test_rotation_leftover_with_more_memories_wins(tmp_path: Path) -> None:
     journal.mkdir(mode=0o700)
     shutil.copy2(storage / "context.db", journal / "old.db")
     shutil.copy2(storage / "context.key", journal / "old.key")
+    restrict_tree(journal)
     sql(root, "DELETE FROM memory_tags WHERE memory_id = 'fixture-0005'")
     sql(root, "DELETE FROM memories WHERE id = 'fixture-0005'")
     ensure_initialized(root)

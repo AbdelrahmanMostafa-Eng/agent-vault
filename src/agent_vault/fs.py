@@ -216,6 +216,8 @@ def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     """
     reject_link(path, label)
     try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            raise ValidationError(f"{label} must be a regular file")
         fd = os.open(path, os.O_RDONLY | _OPEN_EXTRA)
     except FileNotFoundError:
         raise

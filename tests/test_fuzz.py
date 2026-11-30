@@ -228,7 +228,7 @@ def test_hostile_archive_structures_are_refused(tmp_path: Path, archive: Path, c
     elif case == "lzma":
         members[1] = (_info("context.db", compress_type=zipfile.ZIP_LZMA), real["context.db"])
     elif case == "unicode":
-        members[1] = ("context‮.db", real["context.db"])
+        members[1] = ("context\u202e.db", real["context.db"])
     path = _hostile(tmp_path / f"{case}.zip", members)
     if case == "huge-declared":
         data = bytearray(path.read_bytes())

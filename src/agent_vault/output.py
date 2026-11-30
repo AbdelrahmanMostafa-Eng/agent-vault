@@ -17,8 +17,12 @@ import re
 import sys
 from typing import Any, TextIO
 
-_UNSAFE_IN_JSON = re.compile("[\u0080-\u009f؜‎‏  ‪-‮⁦-⁩\ud800-\udfff]")
-_UNSAFE_IN_TEXT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f؜‎‏  ‪-‮⁦-⁩\ud800-\udfff]")
+_UNSAFE_IN_JSON = re.compile(
+    "[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
+_UNSAFE_IN_TEXT = re.compile(
+    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 
 
 def render_json(value: Any, *, pretty: bool = False) -> str:

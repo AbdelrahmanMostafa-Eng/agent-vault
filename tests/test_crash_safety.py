@@ -306,7 +306,9 @@ def _then_a_write_finishes_recovery(root: Path) -> None:
 
 def test_crash_points_cover_every_switch() -> None:
     """The protocol's named switch points are all reachable by the scenarios above."""
-    source = "\n".join(path.read_text() for path in (REPO / "src" / "agent_vault").glob("*.py"))
+    source = "\n".join(
+        path.read_text("utf-8") for path in (REPO / "src" / "agent_vault").glob("*.py")
+    )
     for name in (
         "rotate.pending-key-written",
         "rotate.committed",

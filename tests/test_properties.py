@@ -36,10 +36,12 @@ SLOW = settings(
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
 )
 
-_UNSAFE_OUTPUT = re.compile("[\u0080-\u009f؜‎‏  ‪-‮⁦-⁩\ud800-\udfff]")
+_UNSAFE_OUTPUT = re.compile(
+    "[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+)
 
 safe_text_strategy = st.text(
-    alphabet=st.characters(blacklist_categories=("Cs", "Cc"), blacklist_characters="  "),
+    alphabet=st.characters(blacklist_categories=("Cs", "Cc"), blacklist_characters="\u2028\u2029"),
     min_size=1,
     max_size=200,
 ).filter(lambda value: value.strip() != "")

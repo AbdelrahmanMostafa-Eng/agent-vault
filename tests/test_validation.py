@@ -183,3 +183,20 @@ def test_sort_key_orders_offsets_chronologically() -> None:
     assert earlier > later  # as strings, the wrong way round
     assert canonical_sort_key(earlier) < canonical_sort_key(later)
     assert canonical_sort_key("2026-01-01T00:00:00.5Z") > canonical_sort_key("2026-01-01T00:00:00Z")
+
+
+def test_timestamps_parse_identically_on_every_python() -> None:
+    """Python 3.10's fromisoformat refuses forms 3.11+ accepts; parsing must not depend on it."""
+    from agent_vault.validation import parse_timestamp
+
+    for text, expected in (
+        ("2026-01-01T00:00:00.5Z", "2026-01-01T00:00:00.500000Z"),
+        ("2026-01-01T00:00:00.123456789+00:00", "2026-01-01T00:00:00.123456Z"),
+        ("2026-01-01 02:00:00+02:00", "2026-01-01T00:00:00.000000Z"),
+        ("2026-01-01T00:00:00z", "2026-01-01T00:00:00.000000Z"),
+    ):
+        assert canonical_sort_key(text) == expected
+    assert parse_timestamp("2026-01-01T00:00:00").tzinfo is None
+    for bad in ("2026-13-01T00:00:00Z", "2026-01-01T00:00:00+24:00", "2026-01-01T25:00:00Z"):
+        with pytest.raises(ValidationError):
+            validate_timestamp(bad)

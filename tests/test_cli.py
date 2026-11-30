@@ -236,10 +236,10 @@ def test_output_is_utf8_whatever_the_console_encoding(tmp_path: Path) -> None:
 def test_terminal_control_and_bidi_characters_are_escaped_in_output(tmp_path: Path) -> None:
     """Content may carry bidi overrides; the JSON spells them as escapes, value unchanged."""
     assert run_cli("init", str(tmp_path)).returncode == 0
-    tricky = "safe ‮evil‬ text   end"
+    tricky = "safe \u202eevil\u202c text \u2028 end"
     assert run_cli("record", tricky, "--path", str(tmp_path)).returncode == 0
     fetch = run_cli("fetch", str(tmp_path))
-    assert "‮" not in fetch.stdout and "\\u202e" in fetch.stdout
+    assert "\u202e" not in fetch.stdout and "\\u202e" in fetch.stdout
     assert json.loads(fetch.stdout)["memories"][0]["content"] == tricky
 
 

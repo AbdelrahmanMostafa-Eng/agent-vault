@@ -6,7 +6,7 @@ import os
 import re
 import stat
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .errors import ValidationError
@@ -122,17 +122,50 @@ def validate_memory_id(value: object) -> str:
     return value
 
 
+_ISO_TIMESTAMP = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})?"
+)
+
+
+def parse_timestamp(value: str) -> datetime:
+    """Parse an ISO-8601 timestamp the same way on every supported Python.
+
+    ``datetime.fromisoformat`` accepts more forms on Python 3.11+ than on 3.10
+    (for example one-digit fractions), so the common extended form is parsed
+    here; anything else falls back to ``fromisoformat`` so that values earlier
+    releases accepted remain readable.
+    """
+    text = value.strip()
+    match = _ISO_TIMESTAMP.fullmatch(text)
+    if match is None:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    year, month, day, hour, minute, second, fraction, offset = match.groups()
+    microsecond = int((fraction or "0")[:6].ljust(6, "0"))
+    zone = None
+    if offset is not None:
+        if offset in {"Z", "z"}:
+            zone = timezone.utc
+        else:
+            sign = 1 if offset[0] == "+" else -1
+            hours, minutes = int(offset[1:3]), int(offset[4:6])
+            if hours > 23 or minutes > 59:
+                raise ValueError("invalid UTC offset")
+            zone = timezone(sign * timedelta(hours=hours, minutes=minutes))
+    return datetime(
+        int(year), int(month), int(day), int(hour), int(minute), int(second), microsecond, zone
+    )
+
+
 def validate_timestamp(value: str, field: str = "timestamp") -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValidationError(f"{field} must be an ISO-8601 timestamp")
-    normalized = value.strip()
     try:
-        parsed = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+        parsed = parse_timestamp(value)
     except ValueError as exc:
         raise ValidationError(f"{field} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
         raise ValidationError(f"{field} must include a timezone")
-    return normalized
+    return value.strip()
 
 
 def canonical_sort_key(value: str) -> str:
@@ -143,8 +176,7 @@ def canonical_sort_key(value: str) -> str:
     incorrectly. Schema 2.0 orders by this key instead.
     """
     validate_timestamp(value, "memory created_at")
-    parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return parse_timestamp(value).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def validate_memory(memory: Memory, *, stored: bool = False) -> Memory:

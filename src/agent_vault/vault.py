@@ -693,6 +693,11 @@ def query_memories(
     connection = session.connection
     if session.legacy:
         memories = legacy_memories(connection, session.master)
+        # Order by instant, then id, as schema 2.0 does (1.0.0 compared the
+        # timestamp strings, which misorders mixed UTC offsets).
+        memories.sort(
+            key=lambda memory: (canonical_sort_key(memory.created_at), memory.id), reverse=True
+        )
         matching = [
             memory
             for memory in memories

@@ -1,0 +1,113 @@
+# Troubleshooting
+
+Every failure prints one line, `agent-vault: error: ...`, and exits with code
+1 (or 2 for malformed usage). The messages below are quoted from the code.
+
+## Setup
+
+**`Agent-Vault is not initialized at PATH. Run 'agent-vault init' first.`**
+There is no `.agentvault` directory in `PATH`. Check that you are in the
+project root, or pass the path.
+
+**`Agent-Vault is already initialized at PATH/.agentvault`**
+`init` never overwrites a vault. Use `status` or `verify` on it.
+
+**`Agent-Vault found an interrupted restore from Agent-Vault 1.0.0 (...)`**
+A 1.0.0 `restore --force` was interrupted after moving the vault aside. Run
+`agent-vault verify --repair PATH` to put it back; see [Recovery](recovery.md).
+
+**`Agent-Vault repository is incomplete; restore or reinitialize it`**
+The database or the key file is missing. Restore both from a backup. Without
+the key, the memories cannot be decrypted by anyone.
+
+## Keys and permissions
+
+**`Encryption key permissions are too broad (...)`**
+Another account can read `context.key` (on POSIX, its mode allows group or
+other access; on Windows, its access-control list lists other accounts). Run
+`agent-vault verify --repair PATH` to restrict it, and consider
+`agent-vault rotate-key PATH`: someone may already have read the key.
+On Windows this also happens after copying a vault, because copied files
+inherit the folder's access list.
+
+**`The encryption key does not belong to this database (fingerprint mismatch).`**
+`context.key` is not the key this database was encrypted with, for example
+after copying files from two different backups. Nothing was changed. Restore
+the database and key together from one archive.
+
+**`Encryption key must not be a symlink`**, **`Agent-Vault database must not be a symlink`**
+Vault files must be real files inside `.agentvault`. Replace the link with the
+file it points to.
+
+## Concurrency
+
+**`Agent-Vault is busy: another agent-vault process is using this vault (waited 30s for a ... lock).`**
+Another command held the vault longer than the wait time, for example a
+`rotate-key` or `restore` of a large vault. Try again, or set
+`AGENT_VAULT_LOCK_TIMEOUT` to a larger number of seconds.
+
+## Integrity
+
+**`The search index does not match the encrypted memories (N problem(s)); run 'agent-vault verify --repair' to rebuild it from the payloads`**
+The kind and tag index (used by `fetch --kind` and `--tag`) does not match the
+memories. Run the repair; it only rebuilds derived data.
+
+**`Memory ID does not match the identifier sealed in its encrypted payload; the row was changed outside Agent-Vault`**
+Someone changed the database directly: a row's id was edited, or payloads were
+swapped or copied between rows. Restore from a backup, or remove the row with
+`agent-vault forget ID`.
+
+**`Memory ID is corrupted or invalid`**, **`Memory ID failed integrity verification`**
+The encrypted payload does not authenticate with this key or does not decode.
+Do not try to edit ciphertext. Restore from a backup, or `forget` the memory.
+
+**`Agent-Vault database is unavailable or corrupted`**, **`Agent-Vault database integrity check failed`**
+SQLite cannot read the file or its integrity check fails. Stop writing, keep a
+copy of `.agentvault`, and restore from a verified backup.
+
+**`Database schema version X is newer than this release; upgrade Agent-Vault to open it`**
+The vault was written by a newer Agent-Vault. Agent-Vault 1.0.0 reports
+`Database schema version 2.0 is newer than this release` for a vault that 1.1
+has upgraded; upgrade every agent that uses the vault.
+
+## Backup and restore
+
+**`Refusing to write a backup inside an Agent-Vault directory (...)`**
+The destination is inside a `.agentvault` directory. A backup there could
+replace the key or database and would be lost with the vault. Choose a path
+outside every vault.
+
+**`Refusing to replace a backup destination that has other hard links; one of them could be a vault file`**
+Pick a new file name, or remove the existing file yourself.
+
+**`Backup archive already exists: PATH`** Use `--force` to replace it.
+
+**`Repository already exists; use --force to replace it`**
+`restore` into a project that already has a vault needs `--force`. The replaced
+vault is kept in `.agentvault/backups/`.
+
+**`Backup archive is encrypted or password-protected; Agent-Vault archives never are`**,
+**`Backup archive contains unexpected, duplicate, or missing files`**,
+**`Backup archive contains an unsafe member`**,
+**`Backup archive is invalid or damaged`**,
+**`Backup archive content does not match its manifest`**
+The file is not an intact Agent-Vault archive. Nothing was extracted into the
+project.
+
+**`Backup archive member context.db is larger than the supported 4294967296 bytes`**
+The database is over the 4 GiB archive limit; `backup` refuses rather than
+writing an archive that `restore` would reject.
+
+## Input
+
+**`content is not valid Unicode text (it contains lone surrogate code points, usually from bytes that are not UTF-8); check the input encoding`**
+The text came from bytes that are not UTF-8. Convert the input to UTF-8, or
+pass it with `--file`, which reports exactly that.
+
+**`content contains unsupported control characters`**
+Control characters (other than tab, newline and carriage return in content)
+are refused, including C1 controls such as U+009B, which terminals treat as
+escape sequences.
+
+**`limit must be between 1 and 9223372036854775807`** (exit code 2)
+`--limit` and `--offset` take whole numbers within the 64-bit range.

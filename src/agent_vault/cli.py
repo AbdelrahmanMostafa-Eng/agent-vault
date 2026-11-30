@@ -99,6 +99,9 @@ def _read_file_content(path_value: str) -> str:
     return _decode_input(data, "content file")
 
 
+PROJECT_HELP = "Project directory that holds .agentvault (default: the current directory)."
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = AgentVaultArgumentParser(
         prog="agent-vault",
@@ -109,71 +112,115 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command", required=True, parser_class=AgentVaultArgumentParser
     )
 
-    init_parser = subparsers.add_parser(
-        "init", help="Initialize Agent-Vault in a project directory"
+    init_parser = subparsers.add_parser("init", help="Create a new vault in a project directory")
+    init_parser.add_argument("path", nargs="?", default=".", help=PROJECT_HELP)
+    init_parser.add_argument(
+        "--name", help="Human-readable project name (default: the directory name)."
     )
-    init_parser.add_argument("path", nargs="?", default=".", help="Project directory")
-    init_parser.add_argument("--name", help="Human-readable project name")
 
-    record_parser = subparsers.add_parser("record", help="Store an encrypted project memory")
-    record_parser.add_argument("content", nargs="?", help="Memory content")
+    record_parser = subparsers.add_parser("record", help="Encrypt and store one memory")
+    record_parser.add_argument(
+        "content",
+        nargs="?",
+        help=(
+            "Memory text. It is visible in shell history and the process list; use --stdin "
+            "or --file for anything sensitive."
+        ),
+    )
     content_input = record_parser.add_mutually_exclusive_group()
     content_input.add_argument(
-        "--stdin", action="store_true", help="Read memory content from stdin"
+        "--stdin", action="store_true", help="Read the memory text from standard input (UTF-8)."
     )
-    content_input.add_argument("--file", help="Read memory content from a UTF-8 file")
-    record_parser.add_argument("--kind", choices=MEMORY_KINDS, default="note")
+    content_input.add_argument(
+        "--file", help="Read the memory text from a UTF-8 file; symlinks are refused."
+    )
     record_parser.add_argument(
-        "--tag", action="append", default=[], help="Tag; repeat for multiple tags"
+        "--kind", choices=MEMORY_KINDS, default="note", help="What kind of memory this is."
     )
-    record_parser.add_argument("--source", help="Origin of the memory")
-    record_parser.add_argument("--sensitivity", choices=SENSITIVITY_LEVELS, default="normal")
-    record_parser.add_argument("--path", default=".", help="Project directory")
+    record_parser.add_argument(
+        "--tag",
+        action="append",
+        default=[],
+        help="Label for filtering; repeat for several (up to 32, stored in lower case).",
+    )
+    record_parser.add_argument(
+        "--source", help="Where the memory came from, such as a file or an agent name."
+    )
+    record_parser.add_argument(
+        "--sensitivity",
+        choices=SENSITIVITY_LEVELS,
+        default="normal",
+        help="A label kept inside the encrypted payload; every memory is encrypted either way.",
+    )
+    record_parser.add_argument("--path", default=".", help=PROJECT_HELP)
 
-    fetch_parser = subparsers.add_parser("fetch", help="Retrieve project state as JSON")
-    fetch_parser.add_argument("path", nargs="?", default=".", help="Project directory")
-    fetch_parser.add_argument("--kind", choices=MEMORY_KINDS)
-    fetch_parser.add_argument("--tag")
+    fetch_parser = subparsers.add_parser(
+        "fetch", help="Print project metadata and matching memories as JSON"
+    )
+    fetch_parser.add_argument("path", nargs="?", default=".", help=PROJECT_HELP)
+    fetch_parser.add_argument("--kind", choices=MEMORY_KINDS, help="Only memories of this kind.")
+    fetch_parser.add_argument("--tag", help="Only memories that carry this tag.")
     fetch_parser.add_argument(
-        "--limit", type=_integer(1, "limit"), help="Maximum number of memories"
+        "--limit",
+        type=_integer(1, "limit"),
+        help="Return at most this many memories (newest first).",
     )
     fetch_parser.add_argument(
-        "--offset", type=_integer(0, "offset"), default=0, help="Number of memories to skip"
+        "--offset",
+        type=_integer(0, "offset"),
+        default=0,
+        help="Skip this many matching memories first.",
     )
-    fetch_parser.add_argument("--pretty", action="store_true", help="Indent JSON")
+    fetch_parser.add_argument("--pretty", action="store_true", help="Indent the JSON.")
 
     for command, help_text in (
-        ("status", "Show repository health without decrypting memories"),
-        ("migrate", "Migrate an older Agent-Vault database schema after an automatic backup"),
-        ("rotate-key", "Re-encrypt all memories with a newly generated key"),
+        ("status", "Report vault state without decrypting memories"),
+        ("migrate", "Upgrade a 1.0.0 vault to the current format after an automatic backup"),
+        ("rotate-key", "Re-encrypt every memory under a newly generated key"),
     ):
         lifecycle_parser = subparsers.add_parser(command, help=help_text)
-        lifecycle_parser.add_argument("path", nargs="?", default=".", help="Project directory")
+        lifecycle_parser.add_argument("path", nargs="?", default=".", help=PROJECT_HELP)
 
     verify_parser = subparsers.add_parser(
-        "verify", help="Verify the key, schema, database, encrypted payloads and search index"
+        "verify",
+        help="Check the key, database integrity, every encrypted payload and the search index",
     )
-    verify_parser.add_argument("path", nargs="?", default=".", help="Project directory")
+    verify_parser.add_argument("path", nargs="?", default=".", help=PROJECT_HELP)
     verify_parser.add_argument(
         "--repair",
         action="store_true",
-        help="Finish interrupted operations, migrate, rebuild the search index, fix permissions",
+        help=(
+            "Also finish interrupted operations (including those left by 1.0.0), migrate, "
+            "rebuild the search index and restrict file permissions."
+        ),
     )
 
     forget_parser = subparsers.add_parser("forget", help="Permanently delete one memory by id")
-    forget_parser.add_argument("id", help="Memory id (from fetch)")
-    forget_parser.add_argument("--path", default=".", help="Project directory")
+    forget_parser.add_argument("id", help="The memory id, as printed by fetch or record.")
+    forget_parser.add_argument("--path", default=".", help=PROJECT_HELP)
 
-    backup_parser = subparsers.add_parser("backup", help="Create a verified backup archive")
-    backup_parser.add_argument("archive", help="Destination ZIP archive (outside .agentvault)")
-    backup_parser.add_argument("--path", default=".", help="Project directory")
-    backup_parser.add_argument("--force", action="store_true", help="Overwrite an existing archive")
+    backup_parser = subparsers.add_parser(
+        "backup", help="Write a verified backup archive (it contains the key)"
+    )
+    backup_parser.add_argument(
+        "archive", help="Destination ZIP file; must be outside every .agentvault directory."
+    )
+    backup_parser.add_argument("--path", default=".", help=PROJECT_HELP)
+    backup_parser.add_argument(
+        "--force", action="store_true", help="Replace an existing archive at the destination."
+    )
 
-    restore_parser = subparsers.add_parser("restore", help="Restore a repository from a backup")
-    restore_parser.add_argument("archive", help="Source ZIP archive")
-    restore_parser.add_argument("--path", default=".", help="Project directory")
+    restore_parser = subparsers.add_parser(
+        "restore", help="Verify a backup archive completely, then install it"
+    )
+    restore_parser.add_argument("archive", help="Backup ZIP file written by agent-vault backup.")
     restore_parser.add_argument(
-        "--force", action="store_true", help="Replace an existing repository"
+        "--path", default=".", help="Project directory to restore into (created if missing)."
+    )
+    restore_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace an existing vault; the replaced vault is kept in .agentvault/backups.",
     )
     return parser
 

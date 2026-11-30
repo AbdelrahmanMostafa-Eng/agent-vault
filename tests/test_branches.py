@@ -912,3 +912,18 @@ def test_normalize_root_resolves_user_symlinks(tmp_path: Path) -> None:
     assert (
         normalize_root(tmp_path / "alias" / "child", must_exist=False) == real.resolve() / "child"
     )
+
+
+def test_repair_removes_stale_temporary_directories(tmp_path: Path) -> None:
+    initialize(tmp_path)
+    stale = tmp_path / ".agentvault.tmp-0123456789abcdef"
+    fresh = tmp_path / ".agentvault.tmp-fedcba9876543210"
+    for directory in (stale, fresh):
+        directory.mkdir()
+        (directory / "context.key").write_bytes(b"left by a killed init")
+    old = 1_000_000_000
+    os.utime(stale, (old, old))
+    report = verify(tmp_path, repair=True)
+    assert not stale.exists() and fresh.exists()
+    assert any(stale.name in action for action in report["repaired"])
+    assert status(tmp_path)["incomplete_initializations"] == [fresh.name]

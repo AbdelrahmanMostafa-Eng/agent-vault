@@ -285,6 +285,26 @@ def _rebuild_index(session: Session) -> int:
     return changed
 
 
+def _remove_stale_root_temporaries(root: Path) -> list[str]:
+    """Delete ``.agentvault.tmp-*`` directories that a killed init or restore left.
+
+    They never hold the only copy of anything: a killed init held a new,
+    empty vault, and a killed restore a copy of its archive. Only directories
+    untouched for ten minutes are removed, so a running init is not disturbed.
+    """
+    removed = []
+    now = time.time()
+    for directory in root_temp_dirs(root):
+        try:
+            if fs.is_link(directory) or now - directory.lstat().st_mtime < _STALE_AFTER_SECONDS:
+                continue
+            fs.remove_tree(directory)
+            removed.append(directory.name)
+        except OSError:
+            continue
+    return removed
+
+
 def _repair(root: Path) -> dict[str, Any]:
     paths = vault_paths(root)
     actions: list[str] = []
@@ -298,6 +318,11 @@ def _repair(root: Path) -> dict[str, Any]:
                 "kept other restore leftovers (made Git-ignored): "
                 + ", ".join(Path(item).name for item in kept)
             )
+    removed = _remove_stale_root_temporaries(paths.root)
+    if removed:
+        actions.append(
+            "removed directories left by an interrupted init or restore: " + ", ".join(removed)
+        )
     if not paths.storage.exists():
         raise RepositoryError(
             f"Agent-Vault is not initialized at {paths.root}. Run 'agent-vault init' first."

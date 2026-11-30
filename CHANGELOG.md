@@ -2,6 +2,118 @@
 
 All notable changes to Agent-Vault are documented here.
 
+## [1.1.0] - Unreleased
+
+This release makes a vault safe to share between concurrent agents and safe to
+interrupt, keeps keys out of Git, and fixes data-loss and key-exposure defects
+in 1.0.0. The public JSON envelope stays at `1.0`. The internal database schema
+moves to `2.0`; see "Upgrading" below.
+
+### Upgrading from 1.0.0
+
+- Vaults and backup archives made by 1.0.0 keep working. Reading a 1.0.0 vault
+  does not change it. The first write, or `agent-vault migrate`, upgrades it to
+  internal schema 2.0 in one transaction, after writing a verified backup to
+  `.agentvault/backups/pre-migration-1.1-<time>.zip`.
+- Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
+  2.0 is newer than this release"). Upgrade every agent that shares a vault,
+  and stop 1.0.0 agents before upgrading: 1.0.0 readers do not take the lock.
+- If 1.0.0 was ever used in a Git repository, check whether the vault was
+  committed (`git log --all --oneline -- .agentvault`). If it was, the key and
+  the memories in those commits are readable by anyone with the history;
+  `rotate-key` protects only memories written afterwards. See the security
+  model for the steps.
+- Leftovers of interrupted 1.0.0 `rotate-key` runs are recovered automatically
+  the next time the vault is opened; an interrupted 1.0.0 `restore --force` is
+  reported and put back with `agent-vault verify --repair`.
+
+### Fixed
+
+- A command run while `rotate-key` was in progress, or after a crashed
+  rotation, could replace the live database with an incomplete copy. Every
+  command now takes the vault lock (shared for reads, exclusive for writes,
+  with a timeout), recovery runs only under the exclusive lock, and key changes
+  use one atomic switch recorded in the database. Leftovers from 1.0.0 are
+  recovered only from copies that fully verify; if copies disagree, nothing is
+  changed.
+- An empty or unreadable rotation journal no longer blocks the vault.
+- An interrupted `restore --force` could leave the vault only in a
+  `.agentvault.previous-*` directory, after which `init` created a new empty
+  vault. Restore now stages and verifies everything, saves the replaced vault
+  in `.agentvault/backups/`, and switches in one step; leftovers from 1.0.0 are
+  detected, `init` refuses to run over them, and `verify --repair` restores them.
+- Reads no longer run a schema migration, and nothing deletes SQLite sidecar
+  files while another connection may use them.
+- `init` did not keep `.agentvault/` (key, database, lock) out of Git. Vaults
+  now contain a `.gitignore` that ignores everything, added to existing vaults
+  on first use, and commands warn when Git already tracks vault files.
+- `backup` could overwrite the vault's own key. Destinations inside any vault
+  directory, under any spelling, and files with other hard links are refused.
+- `backup` could write archives that `restore` rejected (databases over
+  100 MiB). Both now share one contract (4 GiB database member), backup re-reads
+  each archive with the restore checks before publishing it, and members are
+  streamed instead of read into memory.
+- Text with invalid Unicode (from input that is not UTF-8) was stored and then
+  broke every later `fetch` under strict UTF-8 output. Such input is refused,
+  output is always UTF-8, and memories already stored by 1.0.0 print as JSON
+  escapes and can be removed with `forget`.
+- `verify` reported "ok" when the kind/tag index was damaged, and when a row's
+  id had been changed. It now checks the index against the decrypted memories
+  and each row against the identifier sealed in its payload; `verify --repair`
+  rebuilds the index.
+- After a 1.0.0 `rotate-key`, `fetch --kind` and `fetch --tag` returned nothing
+  because the search tokens kept the old key. Such vaults are read correctly
+  and the index is rebuilt on upgrade.
+- The encryption key was also used as the HMAC key for search tokens, and the
+  kind `fact` and the tag `fact` produced the same token. Schema 2.0 derives
+  separate subkeys with HKDF and separates the token domains.
+- `fetch` reported the original project path after a restore into another
+  directory; it now reports the vault's actual location.
+- SQLite connections were never closed. Every connection is now closed, and
+  the test suite fails on any `ResourceWarning`.
+- Very large `--limit`/`--offset` values, encrypted or unusual archives and
+  damaged rotation journals produced tracebacks (and, for archives, left a
+  staging directory). They now produce one error line and exit 1 or 2.
+- Memories with timestamps in different UTC offsets were ordered by spelling
+  rather than by time; Python 3.10 refused timestamps that later versions
+  accept.
+- `rotate-key` left ciphertext under the old key in the database file's free
+  space; SQLite `secure_delete` now overwrites it.
+- Windows: the package could not be imported (it required `fcntl`). Windows is
+  now supported, with `LockFileEx` locking and owner-only access-control lists.
+- Restores into `/tmp` and other system-symlinked directories (macOS) were
+  refused; only symlinks owned by other accounts are refused now.
+- Documentation named files and errors that did not exist and omitted
+  `--offset`.
+
+### Added
+
+- `agent-vault forget ID` deletes one memory and its index entries, overwriting
+  the freed space in the database file. It reports automatic backups that may
+  still contain the memory.
+- `agent-vault verify --repair`.
+- `status` reports interrupted operations, automatic backups, a pending key
+  switch, whether migration is needed, and vault files tracked by Git.
+- Internal schema 2.0: derived subkeys, key fingerprint, chronological sort
+  key, rollback journal.
+- Environment variable `AGENT_VAULT_LOCK_TIMEOUT`; `AGENT_VAULT_DEBUG` for
+  tracebacks of unexpected internal errors.
+- Exit code 130 for Ctrl+C.
+- `py.typed`; the version is defined once, in `agent_vault.__version__`.
+- Tests that kill a real process at every crash point of every mutating
+  command, multiprocess stress tests, Hypothesis property tests, fuzzing of
+  damaged databases, journals and archives, and fixtures produced by the
+  unmodified 1.0.0 release.
+- CI on Linux, macOS and Windows for Python 3.10 to 3.14, actions pinned to
+  commit SHAs, and a clean-install smoke test of the built wheel on each system.
+- A website generated from these documents.
+
+### Changed
+
+- An invalid `--limit` or `--offset` is now malformed usage (exit code 2).
+- Internal schema 2.0 uses SQLite's rollback journal instead of WAL, so a vault
+  is a single database file between commands.
+
 ## [1.0.0] - 2026-09-09
 
 Agent-Vault is promoted from alpha to a production-ready local component. The public JSON envelope remains compatible at version `1.0`; the internal SQLite schema is version `1.1`.
@@ -16,7 +128,7 @@ Agent-Vault is promoted from alpha to a production-ready local component. The pu
 - Path, symlink, archive-member, timestamp, metadata, content, tag, source, sensitivity, and schema validation.
 - SQLite WAL mode, busy timeouts, foreign keys, explicit transaction boundaries, schema upgrades, and corruption checks.
 - Atomic backup/restore workflows and transactional key rotation with rollback of updated payloads on key replacement failure.
-- Strict mypy configuration, 95% coverage enforcement, Python 3.10–3.13 CI matrix, wheel/sdist build validation, and dependency auditing.
+- Strict mypy configuration, 98% coverage enforcement (this entry originally said 95%; the configured gate was 98%), Python 3.10–3.13 CI matrix, wheel/sdist build validation, and dependency auditing.
 - Expanded unit, integration, subprocess, security, corruption, migration, recovery, and packaging-entrypoint tests.
 
 ### Changed

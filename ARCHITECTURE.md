@@ -1,114 +1,182 @@
-# Agent-Vault Architecture
+# Agent-Vault architecture
 
-## Overview
+Agent-Vault is a command-line program and a small Python package. It has no
+daemon, service, account or network access. Each command opens the vault,
+does one thing under a lock, and exits. This document describes how, for
+version 1.1.0.
 
-Agent-Vault is a **local-first modular monolith**. It has no daemon, hosted service, account, or network dependency. The command-line boundary is deliberately small so an AI agent, editor plugin, or local script can invoke it and parse stable JSON. The implementation separates validation, domain models, cryptography, SQLite persistence, and lifecycle operations so each boundary can be tested independently.
+## Modules
 
-The core invariant is that memory content is never persisted as plaintext. A complete `Memory` object is serialized to canonical JSON and encrypted with Fernet before insertion into SQLite. The database stores only project metadata, memory IDs, timestamps, encrypted payloads, and keyed HMAC tokens used for equality filtering.
+| Module | Owns |
+| --- | --- |
+| `cli` | Argument parsing, command dispatch, exit codes, and turning every failure into one safe error line. |
+| `output` | UTF-8 JSON on standard output and escaped messages on standard error. |
+| `errors` | The typed error hierarchy (`AgentVaultError` and subclasses) and safe descriptions of OS errors. |
+| `validation` | Input and stored-value validation, timestamps, path rules. |
+| `models` | `Memory` and `ProjectState` and their JSON form. |
+| `crypto` | Key files, HKDF subkeys, Fernet payload encryption, search tokens. |
+| `fs` | Every file and directory operation: owner-only creation, atomic replacement, fsync, link checks, `.gitignore`. |
+| `_winsec` | Windows access-control lists (owner-only DACLs) through `ctypes`. |
+| `locking` | The vault lock (`flock` on POSIX, `LockFileEx` on Windows). |
+| `db` | Every SQLite connection: configuration, transactions, error translation, always closed. |
+| `schema` | Internal schema versions, layout, and checks that a database has a layout Agent-Vault created. |
+| `vault` | The state machine: paths, sessions, key resolution, recovery, migration, initialization, queries. |
+| `legacy` | Recovery from what interrupted Agent-Vault 1.0.0 commands left behind. |
+| `archive` | The backup archive format and the size contract shared by backup and restore. |
+| `lifecycle` | `status`, `verify`/`--repair`, `migrate`, `backup`, `restore`, `rotate-key`, `forget`. |
+| `storage` | The persistence API names kept from 1.0.0 (`initialize`, `add_memory`, `fetch_state`, ...). |
+| `gitguard` | Asking Git whether vault files are tracked or a backup would be picked up. |
 
-## Component Diagram
-
-```mermaid
-flowchart LR
-    Agent[AI agent / developer tool] --> CLI[CLI boundary]
-    CLI --> Validation[Validation and path safety]
-    CLI --> Lifecycle[Lifecycle services]
-    CLI --> Models[Memory and ProjectState models]
-    Lifecycle --> Storage[SQLite repository]
-    Storage --> Crypto[Authenticated encryption]
-    Storage --> DB[(.agentvault/context.db)]
-    Crypto --> Key[(.agentvault/context.key)]
-    Lifecycle --> Archive[Validated backup ZIP]
-```
-
-## Command Data Flow
-
-```mermaid
-sequenceDiagram
-    participant A as Agent or script
-    participant C as CLI
-    participant V as Validation
-    participant S as Storage
-    participant K as Key file
-    participant D as SQLite
-
-    A->>C: record --stdin / --file / CONTENT
-    C->>V: Validate exactly one content source and metadata
-    C->>S: Ensure repository and current schema
-    S->>K: Load mode-0600 Fernet key
-    C->>C: Serialize canonical memory JSON
-    C->>K: Encrypt and authenticate payload
-    C->>D: Transactionally insert ciphertext and keyed indexes
-    D-->>C: Commit
-    C-->>A: JSON acknowledgment
-
-    A->>C: fetch --kind / --tag / --limit
-    C->>S: Read project and candidate rows
-    S->>K: Load key and derive filter tokens
-    S->>C: Decrypt and validate selected memories
-    C-->>A: Versioned project-state JSON
-```
-
-## Repository Layout
+## On disk
 
 ```text
-.agentvault/
-├── context.db       # SQLite database; mode 0600
-├── context.db-wal   # SQLite WAL while active; mode controlled by SQLite
-├── context.db-shm   # SQLite shared-memory file while active
-└── context.key      # Fernet key; mode 0600
+<project>/.agentvault/
+├── .gitignore           "*": Git ignores the whole directory
+├── .operation.lock      the vault lock (contents unused)
+├── context.db           SQLite, internal schema 2.0, rollback journal
+├── context.key          32-byte master key, URL-safe base64 (Fernet format)
+├── context.key.pending  only between the steps of a key switch
+└── backups/             automatic backups (pre-migration, pre-restore)
 ```
 
-The `.agentvault` directory is mode `0700`. `.agentvault/`, database files, key files, WAL/SHM files, temporary repositories, archives, build outputs, and tool caches are excluded by `.gitignore`.
+Directories are owner-only (POSIX `0700`, files `0600`; on Windows a protected
+DACL granting full control to `OWNER RIGHTS` only). Files are created with
+`O_EXCL` and their permissions set before any byte is written; key files are
+read through the open descriptor so they cannot be swapped between the check
+and the read. Links (symlinks, Windows junctions) are refused for every vault
+path.
 
-## Data Model and Privacy Contract
+### Database (internal schema 2.0)
 
-The database contains a singleton project row, encrypted memory rows, metadata, and keyed filter indexes:
-
-| Table | Purpose | Plaintext fields |
+| Table | Content | Plaintext |
 | --- | --- | --- |
-| `metadata` | Stores the internal schema version. | Version string only. |
-| `project` | Identifies the local project context. | UUID, validated name, normalized root path, timestamp. |
-| `memories` | Stores one row per memory. | Random ID, timestamp, HMAC kind token, encrypted payload. |
-| `memory_tags` | Supports equality filtering by tag without plaintext tags. | Memory ID and HMAC tag token. |
+| `metadata` | `schema_version` (`2.0`), `key_id` (fingerprint of the key the database needs) | yes |
+| `schema_migrations` | applied versions and times | yes |
+| `project` | project id, name, path, creation time | yes |
+| `memories` | `id`, `created_at`, `sort_key` (UTC, fixed width), `kind_token`, `payload` | id and times only |
+| `memory_tags` | `memory_id`, `tag_token` | id only |
 
-The payload contains the full interoperable `Memory` object: content, kind, tags, source, sensitivity, ID, and creation timestamp. Fernet provides authenticated encryption; a tampered payload fails verification before deserialization. JSON is parsed with the standard library only, and all decoded values are passed through explicit validation.
+`payload` is the whole memory as canonical JSON, encrypted with Fernet. Kind and
+tag tokens are `HMAC-SHA-256(index_key, domain || 0x00 || NFC(value))` with
+domain `kind` or `tag`. Every connection sets `foreign_keys`, `secure_delete`,
+`synchronous = FULL`, `trusted_schema = OFF` and `cell_size_check`
+(`fullfsync` on macOS). Readers' connections are `query_only`.
 
-The keyed tokens make `--kind` and `--tag` filtering indexable without exposing those values in the database. They are deterministic only within the same repository key and are not a replacement for encryption. The implementation still decrypts and validates returned rows before emitting JSON.
+### Keys
 
-## Transactions, Migrations, and Recovery
+`context.key` holds the master key. HKDF-SHA-256 (salt `agent-vault/schema-2`)
+derives the payload key (`payload-encryption`), the token key (`search-index`)
+and the fingerprint (`key-id`, first 16 bytes). The master key is never used
+directly in schema 2.0.
 
-Initialization creates a private temporary repository under the project root, creates the key and SQLite schema, hardens file permissions, and atomically renames the temporary directory into `.agentvault`. Failures remove the temporary directory and return a safe `RepositoryError`; an existing repository is never overwritten.
+## The lock protocol
 
-SQLite connections use a five-second timeout, a five-second busy timeout, WAL mode, foreign keys, and context-manager cleanup. Writes use explicit `BEGIN IMMEDIATE` transactions. Schema upgrades decode all existing encrypted memories before creating or populating keyed indexes. The upgrade commits only after every row is valid, so failed migrations do not publish partial index state.
+Every command opens the vault through `vault.open_vault`, which takes
+`.agentvault/.operation.lock`:
 
-Backups run a SQLite online snapshot, include the database and key, write a fixed manifest, enforce archive member names and size limits, and atomically replace the destination archive. Restore stages and validates the archive before moving it into place; replacement uses a previous-directory rollback path. Key rotation decrypts and re-encrypts every row inside a transaction and restores original payloads if replacing the key fails.
+- readers (`fetch`, `status`, `verify`, `backup`) take a shared lock and open
+  the database `query_only`;
+- writers (`record`, `forget`, `migrate`, `rotate-key`, `restore --force`,
+  `verify --repair`) take the exclusive lock;
+- waiting is bounded by `AGENT_VAULT_LOCK_TIMEOUT` (default 30 s), polling with
+  non-blocking attempts;
+- after acquiring, the holder checks that the locked file is still the file at
+  the lock path (device and inode), and retries if it was replaced;
+- a shared lock is never upgraded: a reader that finds 1.0.0 leftovers releases
+  its lock, recovers under the exclusive lock, then takes a new shared lock and
+  re-reads the state;
+- recovery and migration run only under the exclusive lock.
 
-```mermaid
-flowchart TD
-    Start[Repository operation] --> Check[Validate root, key, files, schema]
-    Check --> Current{Current schema?}
-    Current -- no --> Migrate[Decode payloads and add keyed indexes]
-    Current -- yes --> ReadWrite[Read or write transaction]
-    Migrate --> Commit[Commit only after validation]
-    ReadWrite --> Commit
-    Commit --> Harden[Re-apply file permissions]
-    Harden --> Done[Emit JSON or verified state]
-    Check -- failure --> SafeError[Nonzero exit, no traceback or secret]
-```
+On POSIX the lock is `flock` on the same file 1.0.0 used, so a 1.0.0 writer and
+a 1.1 process exclude each other. The vault directory is created once by an
+atomic rename and never replaced, so the lock file is stable.
 
-The supported internal schema versions are `1.0` and `1.1`. The current schema is `1.1`. The public JSON envelope is versioned separately as documented in [`docs/memory-schema.md`](docs/memory-schema.md).
+## Changing state
 
-## Lifecycle Boundaries
+**Memories.** `record` and `forget` are single SQLite transactions
+(`BEGIN IMMEDIATE` ... `COMMIT`) under the exclusive lock.
 
-`status` reports non-sensitive repository facts without decrypting memories. `verify` validates the key, database integrity, schema, project metadata, timestamps, symlink safety, and every encrypted payload. `migrate` upgrades supported older schemas. `backup` and `restore` use a constrained archive format and never extract arbitrary paths. `rotate-key` re-encrypts all payloads under a new key while preserving the original key and payloads on failure.
+**Keys: one atomic switch.** `rotate-key` and `restore --force` change which key
+the database needs:
 
-All operational failures are converted to safe domain errors. The CLI returns `1` for operational failures and `2` for malformed usage. No normal output includes keys, decrypted payloads on error, ciphertext, or unnecessary secret material.
+1. write the new key to `context.key.pending` (new file, fsync, rename, fsync
+   the directory);
+2. switch: `rotate-key` re-encrypts every payload, recomputes every token and
+   updates `metadata.key_id` in **one transaction**; `restore` replaces
+   `context.db` with the fully verified staged database in **one rename**
+   (after making sure no journal or WAL file of the old database remains);
+3. rename `context.key.pending` over `context.key`.
 
-## Security Boundaries and Threat Model
+States and recovery (`vault.finalize_pending_key`, run by every writer):
 
-Agent-Vault protects memory data against accidental plaintext persistence, ordinary repository inspection, Git commits, malformed archives, path traversal, symlink substitution, corrupted ciphertext, and overly permissive key files. It does not protect against a local attacker with equivalent privileges, a compromised Python interpreter, process-memory inspection, a malicious plugin running as the same user, or loss of the encryption key.
+| State | Database needs | Key files | Recovery |
+| --- | --- | --- | --- |
+| before 1 | old key | `context.key` = old | none |
+| between 1 and 2 | old key | old in `context.key`, new in `.pending` | delete `.pending` |
+| between 2 and 3 | new key | old in `context.key`, new in `.pending` | rename `.pending` over `context.key` |
+| after 3 | new key | `context.key` = new | none |
 
-The design is intentionally single-user and local. It provides no remote synchronization, conflict resolution, multi-user access-control list, cloud key escrow, or cross-machine replication. Integrations must define their own trust boundary and may exchange only the versioned JSON state produced by `fetch`.
+Readers resolve the key by fingerprint, so they read both middle states
+correctly. If no key file matches the fingerprint, nothing is changed and the
+command fails. Temporary files and staging directories that no state refers to
+are deleted by the next writer.
 
-The security review therefore treats **key possession as repository possession**. Backups contain the key because a database without it cannot be recovered; backup archives must be stored as secrets. Sensitive command input should use `--stdin` or `--file` to avoid shell history and process-argument exposure.
+**New vaults.** `init` and `restore` into a new directory build a complete vault
+in `.agentvault.tmp-<random>` (Git-ignored from its first file) and rename it to
+`.agentvault` in one step.
+
+**Migration from 1.x.** Writers migrate under the exclusive lock: every 1.x
+payload is decrypted and checked first; a verified backup is written to
+`backups/pre-migration-<version>-<time>.zip`; then one transaction rebuilds
+`memories` with re-encrypted payloads and new tokens, recreates the index
+tables and records `key_id` and `schema_version = 2.0`. The journal mode is
+switched from WAL to the rollback journal before that transaction. Readers
+never migrate; they read 1.x vaults with the 1.x scheme and filter by
+decrypting.
+
+**1.0.0 leftovers** (`legacy`). For `.rotation-*` directories, every database
+and key in the live vault and the leftover are paired and probed on scratch
+copies (integrity check, layout, every payload decrypted). The live pair stays
+if it contains every memory any verified pair contains; otherwise the verified
+pair that does is installed. Disagreement or no verified pair stops recovery
+with every file kept. For `.agentvault.previous-*` after an interrupted 1.0.0
+restore, `verify --repair` verifies the moved-aside vault and renames it back.
+
+## Backups
+
+`archive` defines one contract for writer and reader: exactly `manifest.json`,
+`context.db` and `context.key`; regular, unencrypted, STORED or DEFLATE members;
+at most 64 KiB, 4 GiB and 1 KiB; declared size at most 1000 times the compressed
+size; total size bounded. `backup` takes a shared lock, verifies every memory,
+snapshots the database with SQLite's backup API, writes the ZIP to a temporary
+file next to the destination, re-reads it with the restore-side checks
+(including CRC-32 and SHA-256 of every member), and renames it into place.
+`restore` streams members into a private staging directory, checks digests
+against the manifest, decrypts every memory, upgrades 1.x copies, sets the
+project path, and then installs it (new directory: one rename; existing vault:
+the key switch above, after saving the replaced vault in `backups/`).
+
+## Errors and output
+
+All expected failures are `AgentVaultError` subclasses whose messages are safe
+to print. SQLite errors are translated in `db`, OS errors in `fs`/`errors`. The
+CLI prints one line per failure and exits 1 (2 for usage, 130 for Ctrl+C); an
+unexpected exception prints only its type unless `AGENT_VAULT_DEBUG` is set.
+JSON output is written as UTF-8 bytes with terminal-active characters escaped.
+
+## Tests
+
+| File | Covers |
+| --- | --- |
+| `test_recovery_protocol.py` | Lock discipline and 1.0.0 crash leftovers, driven through the CLI. |
+| `test_crash_safety.py` | Kills a real CLI process at every crash point of every mutating command. |
+| `test_stress.py` | Many processes on one vault; restore racing readers. |
+| `test_properties.py`, `test_fuzz.py` | Hypothesis properties; damaged databases, journals and archives. |
+| `test_archive_contract.py`, `test_git_and_destinations.py`, `test_search_index.py`, `test_integrity_and_forget.py` | Backup limits and streaming; Git and destination rules; index integrity and key separation; row identity and `forget`. |
+| `test_storage.py`, `test_lifecycle.py`, `test_cli.py`, `test_crypto.py`, `test_validation.py`, `test_branches.py` | Unit and integration behavior and every error path. |
+
+`tests/fixtures/v1.0.0` holds vaults, an archive and crash leftovers produced by
+the unmodified 1.0.0 release (`make_v1_0_0_fixtures.py`, with provenance).
+Coverage is measured across subprocesses and gated at 98% per platform; lines
+that only run on one platform carry `windows-only`, `posix-only` or
+`darwin-only` pragmas, which are excluded only on the other platforms.

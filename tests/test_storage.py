@@ -415,3 +415,38 @@ def test_fetch_reports_the_actual_project_path(tmp_path: Path) -> None:
     assert fetch_state(moved).project["root_path"] == str(moved.resolve())
     add_memory(moved, make_memory())
     assert sql_value(moved, "SELECT root_path FROM project") == str(moved.resolve())
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_memories_are_ordered_by_instant_not_by_spelling(tmp_path: Path, legacy: bool) -> None:
+    root = copy_fixture("schema-1.1", tmp_path / "legacy") if legacy else tmp_path / "new"
+    if not legacy:
+        root.mkdir()
+        initialize(root)
+    else:
+        for row_id in (
+            "fixture-0001",
+            "fixture-0002",
+            "fixture-0003",
+            "fixture-0004",
+            "fixture-0005",
+        ):
+            sql(root, "DELETE FROM memory_tags WHERE memory_id = ?", (row_id,))
+            sql(root, "DELETE FROM memories WHERE id = ?", (row_id,))
+    earlier = make_memory("earlier", created_at="2026-01-01T10:00:00+02:00")  # 08:00Z
+    later = make_memory("later", created_at="2026-01-01T09:00:00Z")
+    if legacy:
+        from agent_vault.crypto import encrypt
+
+        master = load_key(key_path(root))
+        for memory in (earlier, later):
+            payload = encrypt(master, __import__("json").dumps(memory.to_dict()))
+            sql(
+                root,
+                "INSERT INTO memories (id, created_at, kind_token, payload) VALUES (?, ?, 'x', ?)",
+                (memory.id, memory.created_at, payload),
+            )
+    else:
+        add_memory(root, earlier)
+        add_memory(root, later)
+    assert [memory.id for memory in fetch_state(root).memories] == ["later", "earlier"]

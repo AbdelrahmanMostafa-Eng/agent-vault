@@ -1,0 +1,640 @@
+// @ts-check
+/**
+ * Build the Agent-Vault website into web/dist.
+ *
+ * Every page is static HTML with one external stylesheet and no scripts.
+ * Content comes from web/content, which scripts/sync-content.mjs copies from
+ * the repository's docs/ and CHANGELOG.md, and from content/record.json, which
+ * scripts/capture_record.py captures from the real CLI.
+ */
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { Marked } from "marked";
+
+const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
+const CONTENT = join(WEB, "content");
+const DIST = join(WEB, "dist");
+const REPO_URL = "https://github.com/AbdelrahmanMostafa-Eng/agent-vault";
+const BLOB = `${REPO_URL}/blob/main`;
+
+const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://agent-vault.vercel.app")).replace(/\/$/, "");
+
+/** @returns {string} */
+function commit() {
+  const fromVercel = process.env.VERCEL_GIT_COMMIT_SHA;
+  if (fromVercel) return fromVercel.slice(0, 7);
+  try {
+    return execFileSync("git", ["rev-parse", "--short=7", "HEAD"], { cwd: WEB }).toString().trim();
+  } catch {
+    return "unknown";
+  }
+}
+
+const VERSION = JSON.parse(readFileSync(join(CONTENT, "version.json"), "utf8")).version;
+const COMMIT = commit();
+
+/** @param {string} value */
+function escapeHtml(value) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+/** @param {string} text */
+function slug(text) {
+  return text
+    .toLowerCase()
+    .replace(/<[^>]+>/g, "")
+    .replace(/&[a-z]+;/g, "")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .trim()
+    .replace(/\s+/g, "-")
+    .replace(/^(?=[^a-z])/, "s-");
+}
+
+// --- Routes -----------------------------------------------------------------------
+
+const DOCS = [
+  { file: "quickstart.md", route: "/docs/quickstart", label: "Quick start" },
+  { file: "cli-reference.md", route: "/docs/cli", label: "CLI reference" },
+  { file: "memory-schema.md", route: "/docs/schema", label: "JSON schema" },
+  { file: "backup-and-restore.md", route: "/docs/backup", label: "Backup and restore" },
+  { file: "recovery.md", route: "/docs/recovery", label: "Recovery" },
+  { file: "troubleshooting.md", route: "/docs/troubleshooting", label: "Troubleshooting" },
+];
+
+/** @type {Record<string, string>} */
+const LINK_MAP = Object.fromEntries([
+  ...DOCS.map((doc) => [doc.file, doc.route]),
+  ["security-model.md", "/security"],
+  ["CHANGELOG.md", "/changelog"],
+  ["../CHANGELOG.md", "/changelog"],
+]);
+
+/** @param {string} href */
+function rewriteHref(href) {
+  if (/^[a-z]+:/i.test(href) || href.startsWith("#") || href.startsWith("/")) return href;
+  const [path, hash] = href.split("#");
+  const name = path.replace(/^\.\//, "").replace(/^docs\//, "");
+  if (LINK_MAP[name]) return LINK_MAP[name] + (hash ? `#${hash}` : "");
+  const repoPath = path.replace(/^(\.\.\/|\.\/)+/, "");
+  return `${BLOB}/${repoPath}${hash ? `#${hash}` : ""}`;
+}
+
+// --- Markdown ---------------------------------------------------------------------
+
+function markdown() {
+  const parser = new Marked();
+  parser.use({
+    gfm: true,
+    walkTokens(token) {
+      if (token.type === "link") token.href = rewriteHref(token.href);
+    },
+    renderer: {
+      heading({ tokens, depth }) {
+        const html = this.parser.parseInline(tokens);
+        return `<h${depth} id="${slug(html)}">${html}</h${depth}>\n`;
+      },
+      code({ text }) {
+        return `<pre tabindex="0"><code>${escapeHtml(text)}</code></pre>\n`;
+      },
+    },
+  });
+  return parser;
+}
+
+/**
+ * Render a Markdown document; returns its title (the first H1) and the HTML body.
+ * @param {string} source
+ */
+function renderDocument(source) {
+  const match = source.match(/^# (.+)\n/);
+  const title = match ? match[1].trim() : "";
+  const body = match ? source.slice(match[0].length) : source;
+  const html = /** @type {string} */ (markdown().parse(body)).replace(
+    /<table>([\s\S]*?)<\/table>/g,
+    '<div class="table-scroll" tabindex="0"><table>$1</table></div>',
+  );
+  return { title, html };
+}
+
+/** First paragraph of a document, as plain text, for descriptions. */
+/** @param {string} source */
+function summary(source) {
+  const paragraph = source
+    .replace(/^# .+\n/, "")
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .find((block) => block && !block.startsWith("#") && !block.startsWith("|") && !block.startsWith("```"));
+  return (paragraph || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[`*_]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** @param {string} text @param {number} limit */
+function clip(text, limit) {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit - 1);
+  return `${cut.slice(0, cut.lastIndexOf(" "))}…`;
+}
+
+// --- Layout -----------------------------------------------------------------------
+
+const NAV = [
+  { route: "/docs", label: "Docs", match: "/docs" },
+  { route: "/security", label: "Security model", match: "/security" },
+  { route: "/changelog", label: "Changelog", match: "/changelog" },
+  { route: REPO_URL, label: "Source", match: "" },
+];
+
+/**
+ * @param {{ route: string, title: string, description: string, body: string, bodyClass?: string }} page
+ */
+function layout(page) {
+  const canonical = page.route === "/" ? `${SITE}/` : `${SITE}${page.route}`;
+  const fullTitle = page.route === "/" ? `Agent-Vault: ${page.title}` : `${page.title} · Agent-Vault`;
+  const nav = NAV.map((item) => {
+    const current = item.match && (page.route === item.match || page.route.startsWith(`${item.match}/`));
+    return `<li><a href="${item.route}"${current ? ' aria-current="page"' : ""}>${item.label}</a></li>`;
+  }).join("");
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(fullTitle)}</title>
+<meta name="description" content="${escapeHtml(page.description)}">
+<link rel="canonical" href="${canonical}">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Agent-Vault">
+<meta property="og:title" content="${escapeHtml(fullTitle)}">
+<meta property="og:description" content="${escapeHtml(page.description)}">
+<meta property="og:url" content="${canonical}">
+<meta property="og:image" content="${SITE}/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Agent-Vault: one memory as stored on disk and as returned by fetch.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preload" href="/fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="${STYLESHEET}">
+</head>
+<body${page.bodyClass ? ` class="${page.bodyClass}"` : ""}>
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-header">
+<div class="wrap">
+<a class="wordmark" href="/">Agent-Vault<span>${VERSION}</span></a>
+<nav class="site-nav" aria-label="Site"><ul>${nav}</ul></nav>
+</div>
+</header>
+<main id="main" class="wrap">
+${page.body}
+</main>
+<footer class="site-footer">
+<div class="wrap">
+<p class="colophon">Agent-Vault ${VERSION} · MIT license</p>
+<p class="facts">Built from commit <a href="${REPO_URL}/commit/${COMMIT}">${COMMIT}</a> of the <a href="${REPO_URL}">repository</a>. This site loads no scripts and sets no cookies. Type: Archivo and IBM Plex Mono, both under the SIL Open Font License.</p>
+</div>
+</footer>
+</body>
+</html>
+`;
+}
+
+// --- Record view --------------------------------------------------------------------
+
+const record = JSON.parse(readFileSync(join(CONTENT, "record.json"), "utf8"));
+
+/**
+ * @param {number} width bytes per row
+ */
+function hexDump(width) {
+  const bytes = Buffer.from(record.record_hex, "hex");
+  /** @type {{ key: string, plaintext: boolean, offset: number, length: number }[]} */
+  const fields = record.fields;
+  const base = record.record_offset;
+  /** @param {number} index */
+  const fieldAt = (index) => fields.find((field) => index >= field.offset - base && index < field.offset - base + field.length);
+  const rows = [];
+  const start = base - (base % width);
+  for (let rowStart = start; rowStart < base + bytes.length; rowStart += width) {
+    /** @type {string[]} */
+    const hexParts = [];
+    /** @type {string[]} */
+    const asciiParts = [];
+    /** @type {{ key: string | null, plain: boolean, hex: string[], ascii: string[] } | null} */
+    let group = null;
+    const flush = () => {
+      if (!group) return;
+      const cls = group.key ? `f${group.plain ? " plain" : ""}` : "";
+      const attrs = group.key ? ` class="${cls}" data-f="${group.key}"` : "";
+      hexParts.push(group.key ? `<span${attrs}>${group.hex.join(" ")}</span>` : group.hex.join(" "));
+      asciiParts.push(group.key ? `<span${attrs}>${escapeHtml(group.ascii.join(""))}</span>` : escapeHtml(group.ascii.join("")));
+      group = null;
+    };
+    for (let position = rowStart; position < rowStart + width; position += 1) {
+      const index = position - base;
+      const inside = index >= 0 && index < bytes.length;
+      const field = inside ? fieldAt(index) : undefined;
+      const key = field ? field.key : null;
+      const hex = inside ? bytes[index].toString(16).padStart(2, "0") : "  ";
+      const ascii = inside ? (bytes[index] >= 0x20 && bytes[index] < 0x7f ? String.fromCharCode(bytes[index]) : ".") : " ";
+      if (!group || group.key !== key) {
+        flush();
+        group = { key, plain: Boolean(field && field.plaintext), hex: [], ascii: [] };
+      }
+      group.hex.push(hex);
+      group.ascii.push(ascii);
+    }
+    flush();
+    const offset = `<span class="off">${rowStart.toString(16).padStart(6, "0")}</span>`;
+    rows.push(`${offset}  ${hexParts.join(" ")}  ${asciiParts.join("")}`);
+  }
+  return rows.join("\n");
+}
+
+/** Map each line of the captured fetch output to the stored field it came from. */
+function annotatedJson() {
+  /** @type {Record<string, [string, string]>} */
+  const projectKeys = {
+    project_id: ["project", "plain"],
+    name: ["project", "plain"],
+    root_path: ["project", "plain"],
+  };
+  /** @type {Record<string, [string, string]>} */
+  const memoryKeys = {
+    id: ["id", "plain"],
+    kind: ["payload", "secret"],
+    content: ["payload", "secret"],
+    tags: ["payload", "secret"],
+    source: ["payload", "secret"],
+    sensitivity: ["payload", "secret"],
+    created_at: ["created_at", "plain"],
+  };
+  let section = "";
+  let inTags = false;
+  return record.fetch_output
+    .trimEnd()
+    .split("\n")
+    .map((/** @type {string} */ line) => {
+      const keyMatch = line.match(/^\s*"([a-z_]+)":/);
+      if (keyMatch && keyMatch[1] === "project") section = "project";
+      if (keyMatch && keyMatch[1] === "memories") section = "memories";
+      const key = keyMatch ? keyMatch[1] : "";
+      let mapping = null;
+      if (section === "project" && key in projectKeys) mapping = projectKeys[key];
+      if (section === "project" && key === "created_at") mapping = ["project", "plain"];
+      if (section === "memories" && key in memoryKeys) mapping = memoryKeys[key];
+      if (key === "tags") inTags = !line.includes("]");
+      else if (inTags) {
+        mapping = ["payload", "secret"];
+        if (line.includes("]")) inTags = false;
+      }
+      const escaped = escapeHtml(line);
+      if (!mapping) return escaped;
+      const indent = escaped.match(/^\s*/)?.[0] ?? "";
+      return `${indent}<span class="f ${mapping[1]}" data-f="${mapping[0]}">${escaped.slice(indent.length)}</span>`;
+    })
+    .join("\n");
+}
+
+function recordFigure() {
+  /** @type {{ key: string, label: string, note: string, plaintext: boolean, length: number }[]} */
+  const fields = record.fields;
+  const legend = [
+    ...fields.map(
+      (field) =>
+        `<li class="${field.plaintext ? "plain" : ""}" data-f="${field.key}"><b>${escapeHtml(field.label)}</b>${escapeHtml(field.note)} <span class="bytes">${field.length} bytes.</span></li>`,
+    ),
+  ].join("\n");
+  const bytes = Buffer.from(record.record_hex, "hex").length;
+  return `<figure class="record-figure" aria-labelledby="record-title">
+<div class="record">
+<section class="record-panel" aria-label="Bytes in context.db">
+<div class="record-head"><b>In <code>.agentvault/context.db</code></b><span class="muted">offset ${record.record_offset.toLocaleString("en-US")} of ${record.database_bytes.toLocaleString("en-US")} bytes</span></div>
+<pre class="hex hex-wide" tabindex="0" aria-label="Hex dump, 16 bytes per line">${hexDump(16)}</pre>
+<pre class="hex hex-narrow" tabindex="0" aria-label="Hex dump, 8 bytes per line">${hexDump(8)}</pre>
+</section>
+<section class="record-panel" aria-label="Output of agent-vault fetch">
+<div class="record-head"><b><code>${escapeHtml(record.command)}</code></b><span class="muted">${escapeHtml(record.captured_with)}</span></div>
+<pre class="json" tabindex="0">${annotatedJson()}</pre>
+</section>
+</div>
+<ul class="record-legend">
+${legend}
+</ul>
+<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload. Hover a field to find it in both views.</figcaption>
+</figure>`;
+}
+
+// --- Ledger from the security model ----------------------------------------------
+
+const securitySource = readFileSync(join(CONTENT, "docs", "security-model.md"), "utf8");
+
+/** @param {string} heading */
+function sectionTableRows(heading) {
+  const start = securitySource.indexOf(`## ${heading}`);
+  const next = securitySource.indexOf("\n## ", start + 3);
+  const block = securitySource.slice(start, next < 0 ? undefined : next);
+  return block
+    .split("\n")
+    .filter((line) => line.startsWith("| ") && !line.startsWith("| ---"))
+    .slice(1)
+    .map((line) => line.split("|")[1].trim());
+}
+
+/** @param {string} text */
+function inline(text) {
+  return /** @type {string} */ (markdown().parseInline(text));
+}
+
+// --- Pages ------------------------------------------------------------------------
+
+const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8");
+const STYLESHEET = `/styles.${createHash("sha256").update(STYLESHEET_SOURCE).digest("hex").slice(0, 10)}.css`;
+
+function homePage() {
+  const protects = sectionTableRows("What Agent-Vault protects");
+  const doesNot = sectionTableRows("What Agent-Vault does not protect");
+  const body = `
+<section class="section masthead" aria-labelledby="intro">
+<div class="margin"><p class="title">Encrypted, local memory for AI agents</p><p>Version ${VERSION}. Python 3.10 or newer on Linux, macOS and Windows. MIT license.</p></div>
+<div class="body">
+<h1 id="intro">Agent-Vault keeps an agent's project memory in an encrypted database inside the project.</h1>
+<p class="lede">Agents record decisions, facts, constraints and to-dos with <code>agent-vault record</code> and read the project's state back as one JSON document with <code>agent-vault fetch</code>. No server, no account, no network.</p>
+<p class="install-label">Install from the repository (it is not published on PyPI)</p>
+<pre class="wrap" tabindex="0"><code>pipx install "git+${REPO_URL}.git"</code></pre>
+<ul class="facts">
+<li><b>Stored</b><span>One SQLite file in <code>.agentvault/</code>, which also tells Git to ignore it. Every command takes a lock, so several agents can share a vault.</span></li>
+<li><b>Encrypted</b><span>Each memory is encrypted and authenticated with Fernet (AES-128-CBC, HMAC-SHA-256) under a key derived from a random 256-bit master key.</span></li>
+<li><b>Limited</b><span>The key is stored next to the database. Anything that can read <code>.agentvault/</code> can read the memories. <a href="/security">Read the security model</a>.</span></li>
+</ul>
+</div>
+</section>
+
+<section class="section" aria-labelledby="record-title">
+<div class="margin"><h2 id="record-title">One record, twice</h2></div>
+<div class="body record-intro"><p>The same memory where it is stored and where an agent receives it. Everything in the signal color can be read by anyone with the file, without the key.</p><p class="legend-key"><span class="swatch" aria-hidden="true"></span>Readable without the key</p></div>
+<div class="full">${recordFigure()}</div>
+</section>
+
+<section class="section" aria-labelledby="paths-title">
+<div class="margin"><h2 id="paths-title">Three paths through the vault</h2><p>Every command follows one of these. Each change is either fully on disk or not at all.</p></div>
+<div class="body">
+<figure class="paths">
+<div class="lane"><div class="lane-name">record<small>also forget, migrate</small></div>
+<ol class="steps">
+<li><b>Exclusive lock</b><span>Waits for other commands, up to 30 s.</span></li>
+<li><b>Validate</b><span>Refuses control characters and invalid Unicode.</span></li>
+<li><b>Encrypt</b><span>Memory JSON sealed with the payload key.</span></li>
+<li><b>Tokens</b><span>Kind and tags as HMACs under the index key.</span></li>
+<li class="switch"><b>Commit</b><span>One SQLite transaction, synced to disk.</span></li>
+</ol></div>
+<div class="lane"><div class="lane-name">fetch<small>also status, verify, backup</small></div>
+<ol class="steps">
+<li><b>Shared lock</b><span>Readers run together; writers wait.</span></li>
+<li><b>Select</b><span>Rows by kind or tag token, newest first.</span></li>
+<li><b>Decrypt</b><span>Authenticates each payload.</span></li>
+<li><b>Check</b><span>Row id matches the id sealed inside; kind and tag match the filter.</span></li>
+<li><b>Print</b><span>One JSON document, UTF-8.</span></li>
+</ol></div>
+<div class="lane"><div class="lane-name">key switch<small>rotate-key, restore --force</small></div>
+<ol class="steps">
+<li><b>Exclusive lock</b><span>No reader sees the change in progress.</span></li>
+<li><b>Verify</b><span>Every memory decrypts before anything changes.</span></li>
+<li><b>Pending key</b><span>New key written to <code>context.key.pending</code> and synced.</span></li>
+<li class="switch"><b>Switch</b><span>One transaction or one rename; the database now names the new key.</span></li>
+<li><b>Finish</b><span>Pending key renamed over <code>context.key</code>.</span></li>
+</ol></div>
+<figcaption>If a process stops at any step, the database still names a key that is present, so the vault opens as it was before or as it would be after; the next command finishes or discards the rest. The test suite kills a real process at every one of these points. <a href="/docs/recovery">How recovery works</a>.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="section" aria-labelledby="ledger-title">
+<div class="margin"><h2 id="ledger-title">What it protects, and what it does not</h2><p>From the <a href="/security">security model</a>, which gives the mechanism and the reason for each line.</p></div>
+<div class="body">
+<div class="ledger">
+<div><h3>Protects</h3><ul>${protects.map((item) => `<li>${inline(item)}</li>`).join("")}</ul></div>
+<div class="not"><h3>Does not protect</h3><ul>${doesNot.map((item) => `<li>${inline(item)}</li>`).join("")}</ul></div>
+</div>
+</div>
+</section>
+
+<section class="section" aria-labelledby="start-title">
+<div class="margin"><h2 id="start-title">Start</h2><p>Run in the project's root directory.</p></div>
+<div class="body">
+<pre tabindex="0"><code>agent-vault init . --name "Checkout Service"
+agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
+printf '%s\\n' 'Private note' | agent-vault record --stdin --sensitivity private
+agent-vault fetch . --pretty
+agent-vault verify .
+agent-vault backup ~/agent-vault-backups/checkout.zip --path .</code></pre>
+<p>Next: the <a href="/docs/quickstart">quick start</a>, the <a href="/docs/cli">CLI reference</a> and the <a href="/docs/schema">JSON schema</a>. Upgrading from 1.0.0: see the <a href="/changelog">changelog</a>.</p>
+</div>
+</section>
+`;
+  return layout({
+    route: "/",
+    title: "encrypted local memory for AI agents",
+    description:
+      "Agent-Vault keeps an AI agent's project memory in an encrypted SQLite database inside the project. Local CLI, no server. What it protects and what it does not.",
+    body,
+  });
+}
+
+/**
+ * @param {{ file: string, route: string, label: string }} doc
+ */
+function docPage(doc) {
+  const source = readFileSync(join(CONTENT, "docs", doc.file), "utf8");
+  const { title, html } = renderDocument(source);
+  const index = DOCS.map(
+    (item) => `<li><a href="${item.route}"${item.route === doc.route ? ' aria-current="page"' : ""}>${item.label}</a></li>`,
+  ).join("");
+  const body = `
+<div class="section">
+<nav class="margin" aria-label="Documentation"><ul class="docs-index">${index}<li><a href="/security">Security model</a></li></ul></nav>
+<article class="body prose">
+<h1 class="page-title">${escapeHtml(title)}</h1>
+${html}
+<p class="muted">Source: <a href="${BLOB}/docs/${doc.file}">docs/${doc.file}</a></p>
+</article>
+</div>`;
+  return layout({ route: doc.route, title, description: clip(summary(source), 158), body });
+}
+
+function docsIndex() {
+  const rows = DOCS.map((doc) => {
+    const source = readFileSync(join(CONTENT, "docs", doc.file), "utf8");
+    return `<tr><td><a href="${doc.route}">${doc.label}</a></td><td>${escapeHtml(clip(summary(source), 190))}</td></tr>`;
+  }).join("\n");
+  const body = `
+<div class="section">
+<div class="margin"><p class="title">Manual</p><p>Generated from the <code>docs/</code> directory of the repository at commit ${COMMIT}.</p></div>
+<div class="body prose">
+<h1 class="page-title">Documentation</h1>
+<div class="table-scroll" tabindex="0"><table><thead><tr><th>Page</th><th>Covers</th></tr></thead><tbody>
+${rows}
+<tr><td><a href="/security">Security model</a></td><td>${escapeHtml(clip(summary(securitySource), 190))}</td></tr>
+<tr><td><a href="/changelog">Changelog</a></td><td>Every release, with upgrade notes.</td></tr>
+</tbody></table></div>
+</div>
+</div>`;
+  return layout({
+    route: "/docs",
+    title: "Documentation",
+    description: "Agent-Vault documentation: quick start, CLI reference, JSON schema, backup and restore, recovery and troubleshooting.",
+    body,
+  });
+}
+
+function securityPage() {
+  const rendered = renderDocument(securitySource);
+  const title = rendered.title;
+  /** @param {string} id @param {string} cls @param {string} source */
+  const mark = (id, cls, source) =>
+    source.replace(
+      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll" tabindex="0">`),
+      `$1<div class="table-scroll ${cls}" tabindex="0">`,
+    );
+  const html = mark(
+    "what-agent-vault-does-not-protect",
+    "not-protected",
+    mark("what-agent-vault-protects", "protected", rendered.html),
+  );
+  const body = `
+<div class="section">
+<div class="margin"><p class="title">Security model</p><p>Both lists carry the same weight. <span class="legend-key"><span class="swatch" aria-hidden="true"></span>marks what is not protected.</span></p><p>Source: <a href="${BLOB}/docs/security-model.md">docs/security-model.md</a></p></div>
+<article class="body prose security">
+<h1 class="page-title">${escapeHtml(title)}</h1>
+${html}
+</article>
+</div>`;
+  return layout({ route: "/security", title, description: clip(summary(securitySource), 158), body });
+}
+
+function changelogPage() {
+  const source = readFileSync(join(CONTENT, "CHANGELOG.md"), "utf8");
+  const { title, html } = renderDocument(source);
+  const parts = html.split(/(?=<h2 id=")/);
+  const intro = parts[0];
+  const releases = parts
+    .slice(1)
+    .map((part) => {
+      const heading = part.match(/^<h2 id="([^"]*)">([\s\S]*?)<\/h2>\n?/);
+      if (!heading) return part;
+      const label = heading[2];
+      const versionMatch = label.match(/\[?([0-9.]+)\]?\s*-\s*(.+)/);
+      const version = versionMatch ? versionMatch[1] : label;
+      const date = versionMatch ? versionMatch[2] : "";
+      const anchor = `v${version.replaceAll(".", "-")}`;
+      const rest = part.slice(heading[0].length).replace(/<h3 id="/g, `<h3 id="${anchor}-`);
+      return `<section class="section release" aria-labelledby="${anchor}">
+<div class="margin"><h2 id="${anchor}">${escapeHtml(version)}</h2><p class="date">${escapeHtml(date)}</p></div>
+<div class="body prose">${rest}</div>
+</section>`;
+    })
+    .join("\n");
+  const body = `
+<div class="section">
+<div class="margin"><p class="title">Release history</p><p>Source: <a href="${BLOB}/CHANGELOG.md">CHANGELOG.md</a></p></div>
+<div class="body prose"><h1 class="page-title">${escapeHtml(title)}</h1>${intro}</div>
+</div>
+${releases}`;
+  return layout({
+    route: "/changelog",
+    title,
+    description: "Agent-Vault release history, with upgrade notes for each version.",
+    body,
+  });
+}
+
+function notFoundPage() {
+  const list = [
+    ...DOCS.map((doc) => `<li><a href="${doc.route}">${doc.label}</a></li>`),
+    '<li><a href="/security">Security model</a></li>',
+    '<li><a href="/changelog">Changelog</a></li>',
+  ].join("");
+  const body = `
+<div class="section notfound">
+<div class="margin"><p class="title">Not found</p><p>HTTP status 404.</p></div>
+<div class="body prose">
+<h1 class="page-title">There is no page at this address.</h1>
+<p>It may have moved when the documentation was regenerated. These are the pages that exist:</p>
+<ul><li><a href="/">Overview</a></li>${list}</ul>
+</div>
+</div>`;
+  return layout({
+    route: "/404",
+    title: "Page not found",
+    description: "There is no Agent-Vault page at this address.",
+    body,
+  });
+}
+
+// --- Write -------------------------------------------------------------------------
+
+/** @param {string} relative @param {string | Buffer} content */
+function write(relative, content) {
+  const target = join(DIST, relative);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, content);
+}
+
+rmSync(DIST, { recursive: true, force: true });
+mkdirSync(DIST, { recursive: true });
+
+write(STYLESHEET.slice(1), STYLESHEET_SOURCE);
+write("index.html", homePage());
+write("docs.html", docsIndex());
+for (const doc of DOCS) write(`${doc.route.slice(1)}.html`, docPage(doc));
+write("security.html", securityPage());
+write("changelog.html", changelogPage());
+write("404.html", notFoundPage());
+
+const fonts = [
+  ["@fontsource-variable/archivo/files/archivo-latin-wdth-normal.woff2", "archivo-latin-wdth-normal.woff2"],
+  ["@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2", "ibm-plex-mono-latin-400-normal.woff2"],
+  ["@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2", "ibm-plex-mono-latin-500-normal.woff2"],
+];
+for (const [source, name] of fonts) {
+  mkdirSync(join(DIST, "fonts"), { recursive: true });
+  copyFileSync(join(WEB, "node_modules", source), join(DIST, "fonts", name));
+}
+for (const name of ["OFL-Archivo.txt", "OFL-IBM-Plex-Mono.txt"]) {
+  const source = name.includes("Archivo")
+    ? join(WEB, "node_modules", "@fontsource-variable/archivo/LICENSE")
+    : join(WEB, "node_modules", "@fontsource/ibm-plex-mono/LICENSE");
+  copyFileSync(source, join(DIST, "fonts", name));
+}
+
+for (const name of ["favicon.svg", "favicon-32.png", "apple-touch-icon.png", "og.png"]) {
+  const source = join(WEB, "public", name);
+  if (existsSync(source)) copyFileSync(source, join(DIST, name));
+}
+
+const routes = ["/", "/docs", ...DOCS.map((doc) => doc.route), "/security", "/changelog"];
+write(
+  "sitemap.xml",
+  `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${routes
+    .map((route) => `  <url><loc>${route === "/" ? `${SITE}/` : `${SITE}${route}`}</loc></url>`)
+    .join("\n")}\n</urlset>\n`,
+);
+write("robots.txt", `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap.xml\n`);
+
+console.log(`built ${routes.length + 1} pages for ${SITE} (commit ${COMMIT}, version ${VERSION})`);

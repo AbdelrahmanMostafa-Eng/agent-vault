@@ -1,0 +1,81 @@
+{
+  "captured_with": "agent-vault 1.1.0",
+  "command": "agent-vault fetch . --pretty",
+  "database_bytes": 57344,
+  "page_size": 4096,
+  "record_offset": 32153,
+  "record_hex": "08553543810d872462643332653761652d643961392d343134612d613364352d386361383534316337396562323032362d31312d33305431343a34363a31335a323032362d31312d33305431343a34363a31332e3030303030305a396136323439323664636235316366656139303239346531663765663364643961346230636361613138616235303238383562333333393930623035343362636741414141414272445977314836394648514d35437a367573445173434b563343435754305a32373165754f527866796b4c416e36565a4f53644d467a48734572494842743546573978724e7347397a6d2d4d54316266676d6e786271526a2d5977784c433930754131315f55725a2d6e38306e6d2d6253614b67327a6e3948312d715f69586b4f6e335258534948566e57484f54735a5a56727a653269784d494a3147455f424947396576506967654a54304d67315747695976784274786a53786d3454734f49446e53744561796a476b6a7876725a6855423676544b48354f354f705465324879737567444f736859793434356f74715a66663954425263617a57665348664f7359456f56314d34306f76613051525f58384141397a4e375a4174395474455f32367034766139665233684c704c5333587571395832356b7a4f304534514c57766765736f5f394c536f7a4f46744f4c706a505f6d73506f76784c42416e4956537a376a6a79536b435248724255305533796f70726d6849506f426b665a7777765178595076537965553244636f6850376b6651384d72504f716d334f4c3145656638732d564c45482d307634506d367643525f3359507157767a374252724333587972",
+  "fields": [
+    {
+      "key": "header",
+      "label": "Record header",
+      "note": "Column count and the type and length of each value.",
+      "plaintext": false,
+      "offset": 32153,
+      "length": 8
+    },
+    {
+      "key": "id",
+      "label": "id",
+      "note": "Memory id. Plaintext.",
+      "plaintext": true,
+      "offset": 32161,
+      "length": 36
+    },
+    {
+      "key": "created_at",
+      "label": "created_at",
+      "note": "Creation time as recorded. Plaintext.",
+      "plaintext": true,
+      "offset": 32197,
+      "length": 20
+    },
+    {
+      "key": "sort_key",
+      "label": "sort_key",
+      "note": "The same instant in UTC, used for ordering. Plaintext.",
+      "plaintext": true,
+      "offset": 32217,
+      "length": 27
+    },
+    {
+      "key": "kind_token",
+      "label": "kind_token",
+      "note": "HMAC-SHA-256 of the kind under a derived key. Equal kinds give equal tokens.",
+      "plaintext": false,
+      "offset": 32244,
+      "length": 64
+    },
+    {
+      "key": "payload",
+      "label": "payload",
+      "note": "Fernet token: the whole memory as JSON, encrypted (AES-128-CBC) and authenticated (HMAC-SHA-256).",
+      "plaintext": false,
+      "offset": 32308,
+      "length": 460
+    }
+  ],
+  "tag_tokens": [
+    "d6262924f968d66bd26790cf5ac7b50c69efab5b6bd1760f1c9098e727013375",
+    "f3ae036bde8a5998f385a6759ff35c78cd47f270f078790c5ea849f01075d9c1"
+  ],
+  "fetch_output": "{\n  \"schema_version\": \"1.0\",\n  \"project\": {\n    \"project_id\": \"59a465af-f496-4b30-96d0-3c2ef5aa51cf\",\n    \"name\": \"Checkout Service\",\n    \"root_path\": \"/tmp/agent-vault-capture/checkout-service\",\n    \"created_at\": \"2026-11-30T14:46:13Z\"\n  },\n  \"memories\": [\n    {\n      \"id\": \"bd32e7ae-d9a9-414a-a3d5-8ca8541c79eb\",\n      \"kind\": \"decision\",\n      \"content\": \"Use SQLite for the local memory store: one file to back up, no server to run.\",\n      \"tags\": [\n        \"storage\",\n        \"architecture\"\n      ],\n      \"source\": \"docs/adr-003.md\",\n      \"sensitivity\": \"normal\",\n      \"created_at\": \"2026-11-30T14:46:13Z\"\n    }\n  ]\n}\n",
+  "memory": {
+    "id": "bd32e7ae-d9a9-414a-a3d5-8ca8541c79eb",
+    "kind": "decision",
+    "content": "Use SQLite for the local memory store: one file to back up, no server to run.",
+    "tags": [
+      "storage",
+      "architecture"
+    ],
+    "source": "docs/adr-003.md",
+    "sensitivity": "normal",
+    "created_at": "2026-11-30T14:46:13Z"
+  },
+  "project": {
+    "project_id": "59a465af-f496-4b30-96d0-3c2ef5aa51cf",
+    "name": "Checkout Service",
+    "root_path": "/tmp/agent-vault-capture/checkout-service",
+    "created_at": "2026-11-30T14:46:13Z"
+  }
+}

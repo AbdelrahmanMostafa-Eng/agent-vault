@@ -26,6 +26,7 @@ from .vault import (
     KEY_FILENAME,
     LEGACY_PREVIOUS_PREFIX,
     LEGACY_RESTORE_PREFIX,
+    NOTICES,
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
     VaultPaths,
@@ -34,6 +35,7 @@ from .vault import (
     legacy_restore_leftovers,
     legacy_rotation_dirs,
     legacy_rows,
+    move_aside_legacy_rotations,
     read_project,
     stored_key_id,
 )
@@ -133,6 +135,16 @@ def _install(chosen: Probe, paths: VaultPaths) -> None:
             fs.durable_step("legacy.key-installed")
 
 
+def _live_is_current(paths: VaultPaths) -> bool:
+    if not paths.db.is_file() or fs.is_link(paths.db):
+        return False
+    try:
+        with db.connect(paths.db, read_only=True) as connection:
+            return schema.read_version(connection) >= schema.CURRENT_VERSION
+    except AgentVaultError:
+        return False
+
+
 def recover_rotation(paths: VaultPaths) -> None:
     """Resolve 1.0.0 ``.rotation-*`` leftovers. Requires the exclusive lock."""
     directories = legacy_rotation_dirs(paths)
@@ -144,6 +156,15 @@ def recover_rotation(paths: VaultPaths) -> None:
             raise RecoveryRequiredError(
                 f"Interrupted key rotation path {directory.name} is not a directory; it was kept"
             )
+    if _live_is_current(paths):
+        # 1.0.0 cannot open a schema 2.0 database, so these leftovers predate it
+        # (for example, they survived a restore). Never let them replace it.
+        moved = move_aside_legacy_rotations(paths, "stale")
+        NOTICES.append(
+            "found leftovers of an interrupted Agent-Vault 1.0.0 key rotation that are older "
+            f"than this vault's current format; they were not applied and were moved to {moved}"
+        )
+        return
     live = (paths.db, paths.key)
     databases = [paths.db]
     keys = [paths.key]

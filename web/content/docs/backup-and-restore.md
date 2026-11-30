@@ -61,9 +61,11 @@ agent-vault verify recovered
 
 The archive is extracted into a private temporary directory, every member is
 checked against the manifest, every memory is decrypted, and the copy is
-upgraded to the current format if it came from 1.0.0. The directory is then
-renamed to `.agentvault` in one step. The stored project path is set to the new
-location.
+upgraded to the current format if it came from 1.0.0. The search index and sort
+keys are recomputed from the decrypted memories, and every check `verify` makes
+runs on the copy. Only then is the directory renamed to `.agentvault`, in one
+step. If anything fails, nothing in the project changes. The stored project
+path is set to the new location.
 
 ## Restore over an existing vault
 
@@ -77,13 +79,16 @@ With `--force`, the archive is staged and verified completely first. Then:
    `.agentvault/backups/pre-restore-<time>.zip`; if it cannot be verified
    (because it is damaged), its raw files are copied to
    `.agentvault/backups/pre-restore-unverified-<time>-<id>/` instead.
+   Leftovers of an interrupted Agent-Vault 1.0.0 key rotation in the vault being
+   replaced are moved to `.agentvault/backups/pre-restore-1.0.0-rotation-<time>-<id>/`.
 2. The archive's key is written to `context.key.pending`.
 3. The database is replaced in one atomic rename.
 4. `context.key.pending` is renamed to `context.key`.
 
 At every moment the vault is either the old one or the new one; see
 [Recovery](recovery.md). The output names the saved copy of the replaced vault
-as `previous_vault_backup`.
+as `previous_vault_backup`, and moved 1.0.0 leftovers as
+`previous_vault_leftovers`.
 
 ## Automatic backups
 

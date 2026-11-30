@@ -356,7 +356,10 @@ def _main(argv: list[str] | None) -> int:
         _silence_stdout()
         return 1
     except KeyboardInterrupt:
-        emit_error("interrupted; no partial change was committed")
+        emit_error(
+            "interrupted; every change is a single atomic step, so the command either "
+            "took effect completely or changed nothing (run 'agent-vault status' to see which)"
+        )
         return 130
     except OSError as exc:
         emit_error(f"operation failed: {describe_os_error(exc)}")

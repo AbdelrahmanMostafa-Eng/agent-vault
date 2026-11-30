@@ -530,16 +530,22 @@ def test_windows_dacl_rules_are_strict() -> None:
     assert "other accounts" in str(_winsec.dacl_problem("D:P(A;;FA;;;OW)(A;;FR;;;BU)"))
     assert "cannot be interpreted" in str(_winsec.dacl_problem("D:P(A;;FA)"))
     if not IS_WINDOWS:
-        for function in (_winsec.protect_file, _winsec.protect_directory, _winsec.read_dacl):
+        for function in (
+            _winsec.protect_file,
+            _winsec.protect_directory,
+            _winsec.read_dacl,
+            _winsec.create_private_file,
+            _winsec.create_private_directory,
+        ):
             with pytest.raises(NotImplementedError):
                 function(Path("x"))
 
 
 def test_gitguard_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(gitguard.shutil, "which", lambda name: None)
+    monkeypatch.setattr(gitguard, "git_executable", lambda: None)
     assert gitguard.tracked_vault_files(tmp_path) is None
     assert gitguard.exposed_to_git(tmp_path / "x.zip") is False
-    monkeypatch.setattr(gitguard.shutil, "which", lambda name: "/bin/true")
+    monkeypatch.setattr(gitguard, "git_executable", lambda: "/bin/true")
     monkeypatch.setattr(gitguard.subprocess, "run", _raise(OSError(errno.ENOENT, "gone")))
     assert gitguard.tracked_vault_files(tmp_path) is None
 
@@ -659,22 +665,20 @@ def test_restore_edge_failures(
         context.setattr(lifecycle_module, "summarize_database", _raise(RepositoryError("x")))
         with pytest.raises(LifecycleError, match="failed integrity verification"):
             restore(tmp_path / "summary", archive)
-    real_summary = archive_module.summarize_database
-    calls = {"n": 0}
-
-    def drifting(path: Path, master: bytes) -> archive_module.DatabaseSummary:
-        calls["n"] += 1
-        summary = real_summary(path, master)
-        if calls["n"] == 2:
-            return archive_module.DatabaseSummary(
-                summary.project_id, summary.schema_version, 99, summary.key_id
-            )
-        return summary
-
+    # The staged copy's full check counts a different number of memories than
+    # the manifest declares (the check that runs before anything is switched).
     with monkeypatch.context() as context:
-        context.setattr(lifecycle_module, "summarize_database", drifting)
-        with pytest.raises(LifecycleError, match="memory count"):
+        context.setattr(lifecycle_module, "check_contents", lambda session: (99, []))
+        with pytest.raises(LifecycleError, match="memory count does not match"):
             restore(tmp_path / "drift", archive)
+    assert not (tmp_path / "drift" / ".agentvault").exists()
+    with monkeypatch.context() as context:
+        context.setattr(
+            lifecycle_module, "check_contents", _raise(LifecycleError("index is damaged"))
+        )
+        with pytest.raises(LifecycleError, match="nothing was changed: index is damaged"):
+            restore(tmp_path / "unverified", archive)
+    assert not (tmp_path / "unverified" / ".agentvault").exists()
     with monkeypatch.context() as context:
         context.setattr(Path, "mkdir", _raise(PermissionError(errno.EACCES, "denied")))
         with pytest.raises(LifecycleError, match="restore destination directory"):
@@ -927,3 +931,37 @@ def test_repair_removes_stale_temporary_directories(tmp_path: Path) -> None:
     assert not stale.exists() and fresh.exists()
     assert any(stale.name in action for action in report["repaired"])
     assert status(tmp_path)["incomplete_initializations"] == [fresh.name]
+
+
+def test_git_lookup_skips_relative_and_missing_path_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable_dir = tmp_path / "bin"
+    executable_dir.mkdir()
+    name = "git.exe" if sys.platform == "win32" else "git"
+    program = executable_dir / name
+    program.write_bytes(b"")
+    program.chmod(0o755)
+    monkeypatch.setenv(
+        "PATH",
+        os.pathsep.join(["", ".", "relative/bin", str(tmp_path / "missing"), str(executable_dir)]),
+    )
+    assert gitguard.git_executable() == str(program)
+    monkeypatch.setenv("PATH", os.pathsep.join(["", "."]))
+    assert gitguard.git_executable() is None
+
+
+def test_shape_check_requires_the_tag_rows_reference_to_their_memory() -> None:
+    """memory_tags keeps its primary key but loses REFERENCES ... ON DELETE CASCADE."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        loose = schema.CURRENT_DDL.replace(" REFERENCES memories(id) ON DELETE CASCADE", "")
+        connection.executescript(loose)
+        with pytest.raises(RepositoryError, match="does not match schema 2.0"):
+            schema.check_shape(connection, schema.CURRENT_VERSION)
+        complete = sqlite3.connect(":memory:")
+        complete.executescript(schema.CURRENT_DDL)
+        schema.check_shape(complete, schema.CURRENT_VERSION)
+        complete.close()
+    finally:
+        connection.close()

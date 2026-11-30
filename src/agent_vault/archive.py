@@ -27,7 +27,6 @@ import json
 import os
 import sqlite3
 import stat
-import sys
 import time
 import zipfile
 import zlib
@@ -134,15 +133,7 @@ def stream_member(
     size = 0
     fd = None
     if destination is not None:
-        fd = os.open(
-            destination,
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | getattr(os, "O_BINARY", 0)
-            | getattr(os, "O_NOFOLLOW", 0),
-            fs.PRIVATE_FILE_MODE,
-        )
+        fd = fs.create_private_fd(destination)
     try:
         with bundle.open(info) as member:
             # zipfile never yields more than the declared size and checks the
@@ -296,22 +287,8 @@ def _member_info(name: str, compress_type: int) -> zipfile.ZipInfo:
 def _write_zip(
     path: Path, snapshot: Path, master: bytes, manifest: dict[str, Any], db_compression: int
 ) -> None:
-    fd = os.open(
-        path,
-        os.O_WRONLY
-        | os.O_CREAT
-        | os.O_EXCL
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NOFOLLOW", 0),
-        fs.PRIVATE_FILE_MODE,
-    )
+    fd = fs.create_private_fd(path)
     with os.fdopen(fd, "wb") as handle:
-        if sys.platform == "win32":  # pragma: windows-only
-            from . import _winsec
-
-            _winsec.protect_file(path)
-        else:  # pragma: posix-only
-            os.fchmod(handle.fileno(), fs.PRIVATE_FILE_MODE)
         with zipfile.ZipFile(handle, "w", allowZip64=True) as bundle:
             manifest_bytes = json.dumps(manifest, sort_keys=True).encode("utf-8")
             bundle.writestr(_member_info(MANIFEST_NAME, zipfile.ZIP_DEFLATED), manifest_bytes)

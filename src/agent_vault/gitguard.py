@@ -5,17 +5,21 @@ containing ``*``), so ``git add -A`` skips it. That cannot undo a commit made
 earlier, so these helpers report vault files that Git already tracks and
 backups written where Git would pick them up.
 
-Git is run locally with a five-second timeout, without a terminal prompt, and
-with repository configuration that could start other programs (``fsmonitor``,
-hooks) overridden. If Git is not installed or the path is not in a work tree,
-the helpers return ``None`` or ``False`` and nothing is reported.
+Git is looked up only in absolute ``PATH`` entries, so a ``git`` program in the
+current directory (which Windows would otherwise try first, and which an empty
+or relative ``PATH`` entry means everywhere) is never run: the project may be an
+untrusted clone. Git is run locally with a five-second timeout, without a
+terminal prompt, and with repository configuration that could start other
+programs (``fsmonitor``, hooks) overridden. If Git is not installed or the path
+is not in a work tree, the helpers return ``None`` or ``False`` and nothing is
+reported.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 _TIMEOUT_SECONDS = 5
@@ -29,8 +33,20 @@ _SAFE_CONFIG = (
 )
 
 
+def git_executable() -> str | None:
+    """The first ``git`` program in an absolute ``PATH`` entry, or ``None``."""
+    name = "git.exe" if sys.platform == "win32" else "git"
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] | None:
-    executable = shutil.which("git")
+    executable = git_executable()
     if executable is None:
         return None
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")

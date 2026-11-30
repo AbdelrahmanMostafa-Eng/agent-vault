@@ -12,7 +12,7 @@ moves to `2.0`; see "Upgrading" below.
 ### Upgrading from 1.0.0
 
 - Vaults and backup archives made by 1.0.0 keep working. Reading a 1.0.0 vault
-  does not change it. The first write, or `agent-vault migrate`, upgrades it to
+  does not upgrade it or change its memories. The first write, or `agent-vault migrate`, upgrades it to
   internal schema 2.0 in one transaction, after writing a verified backup to
   `.agentvault/backups/pre-migration-1.1-<time>.zip`.
 - Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
@@ -83,6 +83,12 @@ moves to `2.0`; see "Upgrading" below.
   now supported, with `LockFileEx` locking and owner-only access-control lists.
 - Restores into `/tmp` and other system-symlinked directories (macOS) were
   refused; only symlinks owned by other accounts are refused now.
+- `init` in a directory whose name held control characters or more than 200
+  characters created a vault that no later command could open, and a directory
+  name that is not valid UTF-8 caused an internal error. The default project
+  name now replaces such characters and is cut to 200 characters; a path that is
+  not valid UTF-8 is refused with a clear message; vaults that 1.0.0 created
+  this way open again.
 - Documentation named files and errors that did not exist and omitted
   `--offset`.
 
@@ -98,7 +104,8 @@ moves to `2.0`; see "Upgrading" below.
   key, rollback journal.
 - Environment variable `AGENT_VAULT_LOCK_TIMEOUT`; `AGENT_VAULT_DEBUG` for
   tracebacks of unexpected internal errors.
-- Exit code 130 for Ctrl+C.
+- Exit code 130 for Ctrl+C. Each change takes effect in one atomic step, so an
+  interrupted command has either completed or changed nothing.
 - `py.typed`; the version is defined once, in `agent_vault.__version__`.
 - Tests that kill a real process at every crash point of every mutating
   command, multiprocess stress tests, Hypothesis property tests, fuzzing of
@@ -111,6 +118,12 @@ moves to `2.0`; see "Upgrading" below.
 ### Changed
 
 - An invalid `--limit` or `--offset` is now malformed usage (exit code 2).
+- `restore` recomputes the search index and sort keys from the decrypted
+  memories and runs every `verify` check on the staged copy before it replaces
+  anything. Leftovers of an interrupted 1.0.0 key rotation in the vault being
+  replaced are kept in `.agentvault/backups/` instead of being applied later.
+- Git is run only from absolute `PATH` entries, never from the current
+  directory.
 - Internal schema 2.0 uses SQLite's rollback journal instead of WAL, so a vault
   is a single database file between commands.
 

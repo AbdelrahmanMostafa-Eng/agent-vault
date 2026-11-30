@@ -350,3 +350,61 @@ def test_a_write_that_upgrades_a_1_0_0_vault_says_so(tmp_path: Path) -> None:
     assert "pre-migration-1.1-" in first.stderr
     second = run_cli("record", "again", "--path", str(root))
     assert second.returncode == 0 and "upgraded" not in second.stderr
+
+
+# --- Directory names that are not valid project names ----------------------------
+
+
+@pytest.mark.parametrize(
+    ("directory", "expected"),
+    [
+        ("proj\x1b]0;title\x07x", "proj�]0;title�x"),
+        ("p" * 230, "p" * 200),
+        ("café — notes", "café — notes"),
+    ],
+    ids=["control-characters", "too-long", "plain-unicode"],
+)
+def test_init_in_any_directory_makes_a_vault_that_opens(
+    tmp_path: Path, directory: str, expected: str
+) -> None:
+    """The default project name is derived from the directory, so it must always be valid."""
+    root = tmp_path / directory
+    try:
+        root.mkdir()
+    except OSError:
+        pytest.skip("this file system does not allow that directory name")
+    created = run_cli("init", str(root))
+    assert created.returncode == 0, created.stderr
+    assert json.loads(created.stdout)["project"]["name"] == expected
+    for args in (("record", "works", "--path", str(root)), ("status", str(root))):
+        result = run_cli(*args)
+        assert result.returncode == 0, result.stderr
+    fetched = run_cli("fetch", str(root))
+    assert fetched.returncode == 0, fetched.stderr
+    assert "\x1b" not in fetched.stdout
+    assert json.loads(fetched.stdout)["project"]["name"] == expected
+    assert run_cli("verify", str(root)).returncode == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux file systems allow such names")
+def test_a_project_path_that_is_not_utf8_is_refused_cleanly(tmp_path: Path) -> None:
+    root = Path(os.fsdecode(bytes(tmp_path) + b"/proj\xff"))
+    root.mkdir()
+    result = run_cli("init", str(root))
+    assert result.returncode == 1
+    assert "not valid UTF-8" in result.stderr
+    assert "internal error" not in result.stderr
+    assert not (root / ".agentvault").exists()
+
+
+def test_a_stored_project_name_with_control_characters_still_opens(tmp_path: Path) -> None:
+    """Agent-Vault 1.0.0 stored the directory name unchecked; such vaults must open."""
+    from tests.conftest import sql
+
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    sql(root, "UPDATE project SET name = ? WHERE id = 1", ("old\x1b[2Jname",))
+    result = run_cli("fetch", str(root))
+    assert result.returncode == 0, result.stderr
+    assert "\\u001b" in result.stdout and "\x1b" not in result.stdout

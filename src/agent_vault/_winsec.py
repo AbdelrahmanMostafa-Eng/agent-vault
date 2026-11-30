@@ -7,6 +7,11 @@ the well-known ``OWNER RIGHTS`` SID (``OW`` in SDDL). Protection stops
 inheritance from the parent folder, so a project under a shared folder does not
 pass broad read access down to the key.
 
+Files and directories that must be private are *created* with that list
+(``CreateFileW``/``CreateDirectoryW`` with a security descriptor), not created
+and then restricted: a handle opened in between would keep its access after
+the list changed.
+
 What this cannot do: administrators can take ownership of any file, and backup
 software running as SYSTEM with backup privileges can read files regardless of
 their DACL. Those limits are documented in the security model.
@@ -14,8 +19,11 @@ their DACL. Those limits are documented in the security model.
 
 from __future__ import annotations
 
+import os
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 FILE_SDDL = "D:P(A;;FA;;;OW)"
@@ -42,6 +50,7 @@ def dacl_problem(sddl: str) -> str | None:
 
 if sys.platform == "win32":  # pragma: windows-only
     import ctypes
+    import msvcrt
     from ctypes import wintypes
 
     _advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -87,6 +96,79 @@ if sys.platform == "win32":  # pragma: windows-only
     _local_free = _kernel32.LocalFree
     _local_free.argtypes = [ctypes.c_void_p]
     _local_free.restype = ctypes.c_void_p
+
+    class _SecurityAttributes(ctypes.Structure):
+        _fields_ = [
+            ("nLength", wintypes.DWORD),
+            ("lpSecurityDescriptor", ctypes.c_void_p),
+            ("bInheritHandle", wintypes.BOOL),
+        ]
+
+    _GENERIC_READ = 0x80000000
+    _GENERIC_WRITE = 0x40000000
+    _CREATE_NEW = 1
+    _FILE_ATTRIBUTE_NORMAL = 0x80
+    _INVALID_HANDLE = ctypes.c_void_p(-1).value
+
+    _create_file = _kernel32.CreateFileW
+    _create_file.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.POINTER(_SecurityAttributes),
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    _create_file.restype = wintypes.HANDLE
+
+    _create_directory = _kernel32.CreateDirectoryW
+    _create_directory.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(_SecurityAttributes)]
+    _create_directory.restype = wintypes.BOOL
+
+    _close_handle = _kernel32.CloseHandle
+    _close_handle.argtypes = [wintypes.HANDLE]
+    _close_handle.restype = wintypes.BOOL
+
+    @contextmanager
+    def _attributes(sddl: str) -> Iterator[_SecurityAttributes]:
+        descriptor = ctypes.c_void_p()
+        if not _string_to_descriptor(sddl, _SDDL_REVISION_1, ctypes.byref(descriptor), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield _SecurityAttributes(ctypes.sizeof(_SecurityAttributes), descriptor, False)
+        finally:
+            _local_free(descriptor)
+
+    def create_private_file(path: Path) -> int:
+        """Create a new file that only its owner can open; return a descriptor to write it.
+
+        The file does not exist before it has its protected list, and the handle
+        is not shared, so no other process can hold it open.
+        """
+        with _attributes(FILE_SDDL) as attributes:
+            handle = _create_file(
+                str(path),
+                _GENERIC_READ | _GENERIC_WRITE,
+                0,
+                ctypes.byref(attributes),
+                _CREATE_NEW,
+                _FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        if handle is None or handle == _INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return msvcrt.open_osfhandle(handle, os.O_NOINHERIT)
+        except BaseException:
+            _close_handle(handle)
+            raise
+
+    def create_private_directory(path: Path) -> None:
+        """Create a directory that only its owner can use, with that list from the start."""
+        with _attributes(DIRECTORY_SDDL) as attributes:
+            if not _create_directory(str(path), ctypes.byref(attributes)):
+                raise ctypes.WinError(ctypes.get_last_error())
 
     def _apply(path: Path, sddl: str) -> None:
         descriptor = ctypes.c_void_p()
@@ -137,6 +219,12 @@ if sys.platform == "win32":  # pragma: windows-only
             _local_free(ctypes.cast(text, ctypes.c_void_p))
 
 else:  # pragma: posix-only
+
+    def create_private_file(path: Path) -> int:
+        raise NotImplementedError("Windows access-control lists are only available on Windows")
+
+    def create_private_directory(path: Path) -> None:
+        raise NotImplementedError("Windows access-control lists are only available on Windows")
 
     def protect_file(path: Path) -> None:
         raise NotImplementedError("Windows access-control lists are only available on Windows")

@@ -129,11 +129,42 @@ def _columns(connection: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()}
 
 
+# Constraints every layout (1.x and 2.0) has: the primary key of each table, and
+# the tag rows' reference to their memory. Without them rows could be duplicated
+# or orphaned, which neither the index check nor decryption would notice.
+_PRIMARY_KEYS = {
+    "metadata": ("key",),
+    "schema_migrations": ("version",),
+    "project": ("id",),
+    "memories": ("id",),
+    "memory_tags": ("memory_id", "tag_token"),
+}
+
+
+def _primary_key(connection: sqlite3.Connection, table: str) -> tuple[str, ...]:
+    rows = connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+    return tuple(str(row[1]) for row in sorted((row for row in rows if row[5]), key=lambda r: r[5]))
+
+
+def _check_constraints(connection: sqlite3.Connection, tables: set[str], message: str) -> None:
+    for table in tables & set(_PRIMARY_KEYS):
+        if _primary_key(connection, table) != _PRIMARY_KEYS[table]:
+            raise RepositoryError(message)
+    if "memory_tags" in tables:
+        references = [
+            (str(row[2]), str(row[3]), str(row[4]), str(row[6]).upper())
+            for row in connection.execute('PRAGMA foreign_key_list("memory_tags")').fetchall()
+        ]
+        if references != [("memories", "memory_id", "id", "CASCADE")]:
+            raise RepositoryError(message)
+
+
 def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     """Refuse databases whose layout is not one Agent-Vault produced.
 
     This keeps a crafted database (for example inside a backup archive) from
-    bringing triggers, views or unexpected tables into the vault.
+    bringing triggers, views, unexpected tables, or tables stripped of their
+    key constraints into the vault.
     """
     objects = _objects(connection)
     tables = {name for kind, name in objects if kind == "table"}
@@ -147,6 +178,9 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
         for table, columns in _CURRENT_TABLES.items():
             if _columns(connection, table) != columns:
                 raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
+        _check_constraints(
+            connection, tables, "Agent-Vault database layout does not match schema 2.0"
+        )
         return
     unexpected = tables - set(_LEGACY_REQUIRED) - _LEGACY_OPTIONAL_TABLES
     if unexpected or not set(_LEGACY_REQUIRED) <= tables or not indexes <= _LEGACY_INDEXES:
@@ -154,3 +188,6 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     for table, columns in _LEGACY_REQUIRED.items():
         if not columns <= _columns(connection, table):
             raise RepositoryError("Agent-Vault database layout is not a recognized 1.x layout")
+    _check_constraints(
+        connection, tables, "Agent-Vault database layout is not a recognized 1.x layout"
+    )

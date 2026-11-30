@@ -75,7 +75,9 @@ Every command opens the vault through `vault.open_vault`, which takes
 `.agentvault/.operation.lock`:
 
 - readers (`fetch`, `status`, `verify`, `backup`) take a shared lock and open
-  the database `query_only`;
+  the database `query_only` (SQLite may still roll back a hot journal or
+  checkpoint a 1.0.0 WAL file when a reader opens or closes it; the content
+  does not change);
 - writers (`record`, `forget`, `migrate`, `rotate-key`, `restore --force`,
   `verify --repair`) take the exclusive lock;
 - waiting is bounded by `AGENT_VAULT_LOCK_TIMEOUT` (default 30 s), polling with

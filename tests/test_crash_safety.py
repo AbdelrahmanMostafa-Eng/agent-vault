@@ -34,6 +34,7 @@ from tests.helpers import (
 
 DRIVER = REPO / "tests" / "crash_driver.py"
 CRASHED = 86
+INTERRUPTED = 130
 
 
 def drive(
@@ -248,6 +249,18 @@ SCENARIOS = [
 def test_killed_at_every_crash_point_the_vault_is_old_or_new(
     tmp_path: Path, scenario: Scenario
 ) -> None:
+    _at_every_crash_point(tmp_path, scenario, "crash", CRASHED)
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda scenario: scenario.name)
+def test_interrupted_at_every_crash_point_the_vault_is_old_or_new(
+    tmp_path: Path, scenario: Scenario
+) -> None:
+    """Ctrl+C runs exception handlers, which a kill does not; they must not undo a commit."""
+    _at_every_crash_point(tmp_path, scenario, "interrupt", INTERRUPTED)
+
+
+def _at_every_crash_point(tmp_path: Path, scenario: Scenario, mode: str, exit_code: int) -> None:
     template = tmp_path / "template"
     template.mkdir()
     template_root = scenario.setup(template)
@@ -264,9 +277,14 @@ def test_killed_at_every_crash_point_the_vault_is_old_or_new(
         else:
             before = ids(root) if (root / ".agentvault").exists() else set()
         args = scenario.args(root, base)
-        result = drive("crash", *args, step=point)
-        assert result.returncode == CRASHED, (point, result.returncode, result.stderr)
-        _check_with_star(scenario.check, root, base, before)
+        result = drive(mode, *args, step=point)
+        assert result.returncode == exit_code, (point, result.returncode, result.stderr)
+        if mode == "interrupt":
+            assert result.stderr.startswith("agent-vault: error: interrupted"), result.stderr
+        try:
+            _check_with_star(scenario.check, root, base, before)
+        except AssertionError as exc:
+            raise AssertionError(f"{mode} at {point}: {exc}") from exc
     assert len(points) >= 1
 
 

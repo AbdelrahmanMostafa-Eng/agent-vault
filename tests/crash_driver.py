@@ -2,12 +2,15 @@
 
     python tests/crash_driver.py trace -- CLI ARGS...
     python tests/crash_driver.py crash STEP OCCURRENCE -- CLI ARGS...
+    python tests/crash_driver.py interrupt STEP OCCURRENCE -- CLI ARGS...
 
 ``trace`` runs the command normally and prints every crash point it passes
 (``STEP name`` on standard error). ``crash`` exits the process immediately
 with ``os._exit`` - no cleanup, no ``finally`` blocks, open files and SQLite
 transactions abandoned, as with ``kill -9`` - the n-th time the named point
-is reached.
+is reached. ``interrupt`` raises ``KeyboardInterrupt`` there instead, which
+is what Python's SIGINT handler does when Ctrl+C arrives during that step:
+every exception handler and ``finally`` block runs.
 """
 
 from __future__ import annotations
@@ -30,6 +33,8 @@ def main() -> int:
         if mode == "trace":
             print(f"STEP {name} {seen[name]}", file=sys.stderr, flush=True)
         elif name == options[0] and seen[name] == int(options[1]):
+            if mode == "interrupt":
+                raise KeyboardInterrupt
             os._exit(CRASH_EXIT_CODE)
 
     fs.durable_step = hook

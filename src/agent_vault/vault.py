@@ -62,7 +62,9 @@ from .locking import LOCK_FILENAME, VaultLock
 from .models import Memory, utc_now
 from .validation import (
     canonical_sort_key,
+    default_project_name,
     normalize_root,
+    stored_project_name,
     validate_memory_dict,
     validate_project_name,
     validate_timestamp,
@@ -135,6 +137,31 @@ def legacy_rotation_dirs(paths: VaultPaths) -> list[Path]:
     if not paths.storage.is_dir():
         return []
     return sorted(paths.storage.glob(f"{LEGACY_ROTATION_PREFIX}*"))
+
+
+def move_aside_legacy_rotations(paths: VaultPaths, label: str) -> Path | None:
+    """Move 1.0.0 ``.rotation-*`` leftovers into ``backups/`` (exclusive lock held).
+
+    Used when the leftovers belong to a vault that is being replaced, or that
+    has since been upgraded, so they must never be resolved against the live
+    database. They are kept, not deleted: they may hold the only copy of
+    something.
+    """
+    directories = legacy_rotation_dirs(paths)
+    if not directories:
+        return None
+    for directory in directories:
+        fs.reject_link(directory, "interrupted key rotation directory")
+    fs.make_private_dir(paths.backups, exist_ok=True)
+    stamp = utc_now().replace("-", "").replace(":", "")
+    target = paths.backups / f"{label}-1.0.0-rotation-{stamp}-{uuid.uuid4().hex[:8]}"
+    fs.make_private_dir(target)
+    for directory in directories:
+        os.replace(directory, target / directory.name)
+    fs.fsync_dir(target)
+    fs.fsync_dir(paths.storage)
+    fs.durable_step("legacy.rotation-moved-aside")
+    return target
 
 
 def legacy_restore_leftovers(root: Path) -> list[Path]:
@@ -227,7 +254,7 @@ def validate_project_row(row: object) -> dict[str, str]:
     except (KeyError, TypeError, IndexError) as exc:
         raise RepositoryError("Project metadata is missing required fields") from exc
     try:
-        validate_project_name(project["name"], stored=True)
+        stored_project_name(project["name"])
         validate_timestamp(project["created_at"], "project created_at")
     except ValidationError as exc:
         raise RepositoryError("Project metadata is invalid") from exc
@@ -385,7 +412,9 @@ def _protect_best_effort(paths: VaultPaths) -> None:
 def open_vault(root: Path | VaultPaths, *, write: bool, migrate: bool = True) -> Iterator[Session]:
     """Open a vault under the lock: shared for readers, exclusive for writers.
 
-    Readers never write to the database. If a reader finds a state that needs
+    Readers never change memories or the format (their connection is
+    ``query_only``; SQLite may still roll back a hot journal or checkpoint a
+    WAL file, which changes bytes, not content). If a reader finds a state that needs
     recovery, it releases its lock, recovers under the exclusive lock, and then
     takes a fresh shared lock and re-reads the state.
     """
@@ -610,7 +639,7 @@ def migrate_locked(paths: VaultPaths) -> dict[str, str]:
 def new_project(root: Path, name: str | None) -> dict[str, str]:
     return {
         "project_id": str(uuid.uuid4()),
-        "name": name or root.name or "untitled-project",
+        "name": name or default_project_name(root.name),
         "root_path": str(root),
         "created_at": utc_now(),
     }

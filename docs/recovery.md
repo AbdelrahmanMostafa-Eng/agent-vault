@@ -31,9 +31,13 @@ reading commands (`fetch`, `status`, `verify`, `backup`) share it, changing
 commands (`record`, `forget`, `migrate`, `rotate-key`, `restore --force`,
 `verify --repair`) take it alone. A command waits up to
 `AGENT_VAULT_LOCK_TIMEOUT` seconds (default 30), then fails with "Agent-Vault
-is busy". Reading commands never change memories or the database (they may add
-a missing `.gitignore`, and they recover 1.0.0 leftovers described below, under
-the exclusive lock). The lock is the same one Agent-Vault 1.0.0 used, so a 1.0.0
+is busy". Reading commands never change memories or the database format. They
+may add a missing `.gitignore` and recover 1.0.0 leftovers described below,
+under the exclusive lock. And when a process was interrupted in the middle of a
+transaction, SQLite itself rolls the transaction back (or, for a 1.0.0 vault in
+WAL mode, folds committed changes into the database file) the next time any
+command opens the database, a reader included: that changes the file's bytes,
+not what it contains. The lock is the same one Agent-Vault 1.0.0 used, so a 1.0.0
 writer and a 1.1 process on the same vault exclude each other too. (1.0.0's own
 readers did not take the lock; stop old agents before upgrading.)
 
@@ -100,7 +104,11 @@ decrypts. The live pair is kept if it contains every memory found in any
 verified copy; otherwise the verified copy that contains all of them is
 installed. If verified copies disagree (each has a memory the other lacks), or
 none verifies, nothing is changed and the command fails with a message that
-names the directory. All files are kept for you to inspect.
+names the directory. All files are kept for you to inspect. `restore --force`
+over such a vault replaces it anyway, as asked, and moves the leftovers into
+`.agentvault/backups/`. Leftovers found next to a database already in the 1.1
+format cannot belong to it (1.0.0 cannot open that format), so they are moved
+into `.agentvault/backups/` with a warning, never applied.
 
 **`.agentvault.previous-*` and `.agentvault.restore-*` next to a missing
 `.agentvault`** (interrupted `restore --force`: the old vault was moved aside

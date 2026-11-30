@@ -73,7 +73,7 @@ export const PLATES = [
       { file: "context.db", segments: [[0, 3, "opened read-only", "read-only", "old"]] },
     ],
     crashes: [],
-    note: "A reader changes no file, so killing it at any step leaves the vault as it was. Readers share the lock; a writer waits for all of them.",
+    note: "A reader changes no memory, so killing it at any step leaves the vault as it was. Readers share the lock; a writer waits for all of them.",
   },
   {
     id: "switch",

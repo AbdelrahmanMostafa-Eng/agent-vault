@@ -248,7 +248,13 @@ def test_initialize_cleans_temporary_repository_on_failure(
 def test_database_schema_version_and_project_validation(project: Path) -> None:
     # The internal schema is 2.0 since 1.1.0 (it was 1.1 in 1.0.0).
     assert database_schema_version(project) == "2.0"
+    # A stored name is display text only: Agent-Vault 1.0.0 stored directory
+    # names unchecked, so names with control characters must stay readable
+    # (output escapes them). This test used to expect a refusal, which made
+    # such 1.0.0 vaults impossible to open. A missing name is still invalid.
     sql(project, "UPDATE project SET name = ? WHERE id = 1", ("\x00bad",))
+    assert fetch_state(project).project["name"] == "\x00bad"
+    sql(project, "UPDATE project SET name = ? WHERE id = 1", ("  ",))
     with pytest.raises(RepositoryError, match="invalid"):
         fetch_state(project)
 

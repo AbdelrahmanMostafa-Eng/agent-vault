@@ -137,7 +137,10 @@ def make_private_dir(path: Path, *, exist_ok: bool = False) -> None:
     """Create a directory that only the owner can use."""
     reject_link(path, "Agent-Vault storage directory")
     try:
-        os.mkdir(path, PRIVATE_DIR_MODE)
+        if sys.platform == "win32":  # pragma: windows-only
+            _winsec.create_private_directory(path)
+        else:  # pragma: posix-only
+            os.mkdir(path, PRIVATE_DIR_MODE)
     except FileExistsError:
         if not exist_ok:
             raise
@@ -159,14 +162,26 @@ def permission_problem(path: Path, info: os.stat_result | None = None) -> str | 
     return None  # pragma: posix-only
 
 
+def create_private_fd(path: Path) -> int:
+    """Create ``path`` exclusively, owner-only from its first instant; return a descriptor.
+
+    On POSIX the creation mode is 0600 (the umask can only narrow it); on
+    Windows the file is created with its protected access list. Fails if
+    anything, including a link, already exists at ``path``.
+    """
+    if sys.platform == "win32":  # pragma: windows-only
+        return _winsec.create_private_file(path)
+    fd = os.open(  # pragma: posix-only
+        path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_EXTRA, PRIVATE_FILE_MODE
+    )
+    os.fchmod(fd, PRIVATE_FILE_MODE)  # pragma: posix-only
+    return fd  # pragma: posix-only
+
+
 def write_new_file(path: Path, data: bytes) -> None:
     """Create ``path`` exclusively with owner-only access and durable content."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_EXTRA, PRIVATE_FILE_MODE)
+    fd = create_private_fd(path)
     try:
-        if sys.platform == "win32":  # pragma: windows-only
-            _winsec.protect_file(path)
-        else:  # pragma: posix-only
-            os.fchmod(fd, PRIVATE_FILE_MODE)
         view = memoryview(data)
         while view:
             written = os.write(fd, view)

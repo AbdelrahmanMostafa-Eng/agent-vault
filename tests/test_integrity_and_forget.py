@@ -157,3 +157,59 @@ def test_rotation_leaves_no_ciphertext_under_the_old_key(vault: Path) -> None:
     assert (vault / ".agentvault" / "context.key").read_bytes() != old_key
     assert not (vault / ".agentvault" / "context.key.pending").exists()
     assert len(_ids(vault)) == 3
+
+
+def _rebuild_without_constraints(root: Path, table: str) -> None:
+    """Recreate a table with the same columns but no PRIMARY KEY or REFERENCES."""
+    database = root / ".agentvault" / "context.db"
+    connection = sqlite3.connect(database)
+    try:
+        columns = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
+        indexes = [
+            row[0]
+            for row in connection.execute(
+                "SELECT sql FROM sqlite_master"
+                " WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL",
+                (table,),
+            )
+        ]
+        connection.executescript(
+            f"""
+            PRAGMA foreign_keys = OFF;
+            BEGIN;
+            CREATE TABLE {table}_loose ({", ".join(columns)});
+            INSERT INTO {table}_loose SELECT * FROM {table};
+            DROP TABLE {table};
+            ALTER TABLE {table}_loose RENAME TO {table};
+            {"".join(f"{statement};" for statement in indexes)}
+            COMMIT;
+            """
+        )
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("table", ["memories", "memory_tags"])
+def test_a_table_without_its_key_constraints_is_refused(tmp_path: Path, table: str) -> None:
+    """Without the PRIMARY KEY, rows can be duplicated; verify must not call that vault ok."""
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    assert (
+        run_cli(
+            "record", "once", "--kind", "decision", "--tag", "t", "--path", str(root)
+        ).returncode
+        == 0
+    )
+    _rebuild_without_constraints(root, table)
+    connection = sqlite3.connect(root / ".agentvault" / "context.db")
+    with connection:
+        connection.execute(f"INSERT INTO {table} SELECT * FROM {table}")
+    connection.close()
+
+    verified = run_cli("verify", str(root))
+    fetched = run_cli("fetch", str(root), "--kind", "decision")
+
+    assert verified.returncode == 1, verified.stdout
+    assert "layout" in verified.stderr
+    assert fetched.returncode == 1

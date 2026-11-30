@@ -69,8 +69,8 @@ are readable without the key. Backups contain the key. Read the full
 
 ## Upgrading from 1.0.0
 
-1.1.0 opens vaults and backups made by 1.0.0. Reading does not change a 1.0.0
-vault; the first write (or `agent-vault migrate`) upgrades it to the new
+1.1.0 opens vaults and backups made by 1.0.0. Reading a 1.0.0 vault does not
+upgrade it or change its memories; the first write (or `agent-vault migrate`) upgrades it to the new
 internal format after writing a verified backup to `.agentvault/backups/`.
 Agent-Vault 1.0.0 cannot open an upgraded vault, so upgrade every agent that
 shares it. Leftovers from interrupted 1.0.0 commands are recovered

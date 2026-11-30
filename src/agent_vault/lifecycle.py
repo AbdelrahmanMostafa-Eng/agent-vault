@@ -11,7 +11,6 @@ import re
 import shutil
 import sqlite3
 import stat
-import tempfile
 import time
 import uuid
 import zipfile
@@ -58,6 +57,7 @@ from .vault import (
     count_memories,
     decode_row,
     encode_payload,
+    finalize_pending_key,
     insert_tags,
     install_root_temp_dir,
     legacy_restore_leftovers,
@@ -65,8 +65,10 @@ from .vault import (
     make_root_temp_dir,
     migrate_database,
     migrate_locked,
+    move_aside_legacy_rotations,
     open_vault,
     protect_storage,
+    read_project,
     recover,
     refuse_legacy_leftovers,
     resolve_key,
@@ -105,6 +107,21 @@ def _git_warnings(root: Path) -> tuple[list[str], list[str]]:
 
 def check_session(session: Session) -> dict[str, Any]:
     """Verify everything a session can see; raise on the first fatal problem."""
+    count, warnings = check_contents(session)
+    return {
+        "status": "ok",
+        "schema_version": schema.format_version(session.version),
+        "project_id": session.project["project_id"],
+        "memory_count": count,
+        "database_integrity": "ok",
+        "key_permissions": _mode(session.key_source),
+        "database_permissions": _mode(session.paths.db),
+        "warnings": warnings,
+    }
+
+
+def check_contents(session: Session) -> tuple[int, list[str]]:
+    """Check the database, every memory and the index; return the count and warnings."""
     connection = session.connection
     if db.integrity_problems(connection):
         raise LifecycleError("Agent-Vault database integrity check failed")
@@ -166,16 +183,7 @@ def check_session(session: Session) -> dict[str, Any]:
             "that new input rejects; fetch escapes them. Remove them with 'agent-vault forget' "
             "if they are not needed: " + ", ".join(invalid_text[:10])
         )
-    return {
-        "status": "ok",
-        "schema_version": schema.format_version(session.version),
-        "project_id": session.project["project_id"],
-        "memory_count": count,
-        "database_integrity": "ok",
-        "key_permissions": _mode(session.key_source),
-        "database_permissions": _mode(session.paths.db),
-        "warnings": warnings,
-    }
+    return count, warnings
 
 
 def status(root: Path) -> dict[str, Any]:
@@ -445,9 +453,8 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
     with open_vault(paths, write=False) as session:
         _remove_stale_backup_temporaries(destination)
         check_session(session)
-        scratch = Path(
-            tempfile.mkdtemp(prefix=f".{destination.name}.snapshot-", dir=destination.parent)
-        )
+        scratch = destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
+        fs.make_private_dir(scratch)
         try:
             fs.ensure_self_ignoring(scratch)
             snapshot = scratch / DATABASE_FILENAME
@@ -514,15 +521,64 @@ def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
         db.set_rollback_journal(connection)
         with db.transaction(connection):
             connection.execute("UPDATE project SET root_path = ? WHERE id = 1", (str(root),))
-    migrated = summarize_database(staging / DATABASE_FILENAME, master)
-    if migrated.memory_count != manifest["memory_count"]:
-        raise LifecycleError("Restored memory count does not match backup manifest")
+        _verify_staged(connection, master, staging, root, manifest)
     fs.harden_file(staging / DATABASE_FILENAME)
     return manifest
 
 
-def _preserve_current(paths: VaultPaths) -> str | None:
-    """Keep the vault being replaced: a verified backup, or a raw copy if it is damaged."""
+def _verify_staged(
+    connection: sqlite3.Connection,
+    master: bytes,
+    staging: Path,
+    root: Path,
+    manifest: dict[str, Any],
+) -> None:
+    """Run every check ``verify`` runs, on the staged copy, before anything is switched.
+
+    The search index and sort keys are derived from the authenticated payloads,
+    so they are recomputed rather than trusted; everything else must verify.
+    """
+    try:
+        version = schema.check_supported(schema.read_version(connection))
+        schema.check_shape(connection, version)
+        keys = derive_keys(master)  # summarize_database already matched it to key_id
+        session = Session(
+            VaultPaths(root),
+            connection,
+            version,
+            True,
+            master,
+            staging / KEY_FILENAME,
+            keys,
+            read_project(connection),
+        )
+        _rebuild_index(session)
+        count, _ = check_contents(session)
+    except AgentVaultError as exc:
+        raise LifecycleError(
+            f"Backup archive failed verification, so nothing was changed: {exc}"
+        ) from exc
+    if count != manifest["memory_count"]:
+        raise LifecycleError(
+            "Backup archive failed verification, so nothing was changed: the restored memory "
+            "count does not match the manifest"
+        )
+
+
+def _preserve_current(paths: VaultPaths) -> tuple[str | None, str | None]:
+    """Keep the vault being replaced; return where its data and any 1.0.0 leftovers went.
+
+    The leftovers of an interrupted 1.0.0 rotation belong to the vault being
+    replaced: they are moved into ``backups/`` so that they can never be
+    resolved against the restored database.
+    """
+    preserved = _preserve_database(paths)
+    leftovers = move_aside_legacy_rotations(paths, "pre-restore")
+    return preserved, (str(leftovers) if leftovers is not None else None)
+
+
+def _preserve_database(paths: VaultPaths) -> str | None:
+    """A verified backup of the vault being replaced, or a raw copy if it is damaged."""
     if not paths.db.is_file():
         return None
     try:
@@ -548,8 +604,6 @@ def _preserve_current(paths: VaultPaths) -> str | None:
         if path.is_file() and not fs.is_link(path):
             shutil.copyfile(path, raw / path.name)
             fs.harden_file(raw / path.name)
-    for directory in legacy_rotation_dirs(paths):
-        os.replace(directory, raw / directory.name)
     fs.fsync_dir(raw)
     fs.fsync_dir(paths.backups)
     return str(raw)
@@ -585,7 +639,7 @@ def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
     return manifest
 
 
-def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str | None]:
+def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str | None, str | None]:
     with VaultLock(paths.storage, exclusive=True):
         protect_storage(paths)
         try:
@@ -597,7 +651,7 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
         try:
             manifest = _stage(source, staging, paths.root)
             fs.durable_step("restore.staged")
-            preserved = _preserve_current(paths)
+            preserved, leftovers = _preserve_current(paths)
             fs.durable_step("restore.preserved")
             fs.write_atomic(paths.pending_key, load_key(staging / KEY_FILENAME))
             fs.durable_step("restore.pending-key-written")
@@ -608,7 +662,7 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
             fs.durable_step("restore.key-installed")
         finally:
             fs.remove_tree(staging)
-    return manifest, preserved
+    return manifest, preserved, leftovers
 
 
 def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
@@ -626,10 +680,11 @@ def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, 
         except OSError as exc:
             raise LifecycleError("Unable to create the restore destination directory") from exc
     preserved: str | None = None
+    leftovers: str | None = None
     if paths.storage.exists():
         if not overwrite:
             raise LifecycleError("Repository already exists; use --force to replace it")
-        manifest, preserved = _restore_over(paths, source)
+        manifest, preserved, leftovers = _restore_over(paths, source)
     else:
         manifest = _restore_new(paths, source)
     with open_vault(paths, write=False) as session:
@@ -644,6 +699,8 @@ def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, 
     }
     if preserved is not None:
         result["previous_vault_backup"] = preserved
+    if leftovers is not None:
+        result["previous_vault_leftovers"] = leftovers
     return result
 
 
@@ -689,9 +746,13 @@ def rotate_key(root: Path) -> dict[str, Any]:
                     "UPDATE metadata SET value = ? WHERE key = 'key_id'", (new_keys.key_id,)
                 )
         except BaseException:
+            # The exception may have arrived after COMMIT (Ctrl+C during the
+            # commit's fsync), so it says nothing about which key the database
+            # needs. Let the database decide: discard the pending key if the
+            # transaction rolled back, install it if the commit happened.
             try:
-                paths.pending_key.unlink()
-            except OSError:
+                finalize_pending_key(paths)
+            except Exception:  # noqa: BLE001 - the next writer recovers instead
                 pass
             raise
         fs.durable_step("rotate.committed")

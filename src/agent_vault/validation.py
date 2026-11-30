@@ -91,6 +91,28 @@ def validate_project_name(name: str | None, *, stored: bool = False) -> str | No
     return _text(name, "project name", max_length=MAX_PROJECT_NAME, stored=stored).strip()
 
 
+def default_project_name(directory_name: str) -> str:
+    """A project name derived from a directory name that validation always accepts.
+
+    Directory names may hold control characters, undecodable bytes or more
+    than the name limit; those characters become U+FFFD and the name is cut
+    to the limit, so ``init`` never creates a vault it cannot read back.
+    """
+    cleaned = _CONTROL_CHARS.sub("\ufffd", _SURROGATES.sub("\ufffd", directory_name))
+    return cleaned[:MAX_PROJECT_NAME].strip() or "untitled-project"
+
+
+def stored_project_name(value: object) -> str:
+    """Accept any non-empty stored name: Agent-Vault 1.0.0 stored directory names unchecked.
+
+    Output escapes every character a terminal would act on, so reading such a
+    name is safe; only new names are held to the input rules.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise ValidationError("project name must be non-empty text")
+    return value
+
+
 def validate_content(content: str, *, stored: bool = False) -> str:
     return _text(content, "content", max_length=MAX_CONTENT_LENGTH, multiline=True, stored=stored)
 
@@ -246,6 +268,8 @@ def trusted_link(path: Path) -> bool:
     A link owned by the current user or by root is part of the user's or the
     system's own layout (for example ``/tmp`` -> ``/private/tmp`` on macOS). A
     link owned by any other account could redirect writes, so it is refused.
+    Windows is not checked (the security model says so): reading a link's own
+    owner there needs the reparse point opened without following it.
     """
     if sys.platform == "win32":  # pragma: windows-only
         return True
@@ -283,6 +307,11 @@ def normalize_root(value: Path, *, must_exist: bool = True) -> Path:
         root = candidate.resolve(strict=must_exist)
     except OSError as exc:
         raise ValidationError("project path cannot be resolved") from exc
+    if _SURROGATES.search(str(root)):
+        raise ValidationError(
+            "project path is not valid UTF-8 (a directory name contains bytes that cannot be "
+            "stored as text); rename the directory"
+        )
     if must_exist and not root.is_dir():
         raise ValidationError("project path must be an existing directory")
     if not must_exist:

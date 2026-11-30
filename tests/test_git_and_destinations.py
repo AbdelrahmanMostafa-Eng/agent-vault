@@ -165,3 +165,43 @@ def test_backup_to_a_safe_location_still_works(vault: Path, tmp_path: Path) -> N
     result = run_cli("backup", str(destination), "--path", str(vault))
     assert result.returncode == 0, result.stderr
     assert destination.is_file()
+
+
+def test_a_git_program_planted_in_the_project_is_never_run(tmp_path: Path) -> None:
+    """Git is looked up only in absolute PATH entries, never in the current directory.
+
+    On Windows a program lookup tries the current directory first, and on any
+    system an empty or relative PATH entry means the current directory. Agents
+    run Agent-Vault from the project root, which may be an untrusted clone.
+    """
+    root = tmp_path / "project"
+    root.mkdir()
+    marker = tmp_path / "planted-git-ran"
+    if IS_WINDOWS:
+        (root / "git.bat").write_text(f'@echo off\r\necho ran> "{marker}"\r\n')
+        (root / "git.cmd").write_text(f'@echo off\r\necho ran> "{marker}"\r\n')
+        path = os.environ.get("PATH", "")
+    else:
+        planted = root / "git"
+        planted.write_text(f"#!/bin/sh\necho ran > '{marker}'\n")
+        planted.chmod(0o755)
+        path = os.pathsep.join([".", "", os.environ.get("PATH", "")])
+    env = cli_env({"PATH": path})
+    archive = tmp_path / "backup.zip"
+    for args in (
+        ["init", "."],
+        ["record", "a memory"],
+        ["status", "."],
+        ["verify", "."],
+        ["backup", str(archive)],
+    ):
+        result = subprocess.run(
+            [sys.executable, "-m", "agent_vault", *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        assert result.returncode == 0, (args, result.stderr)
+    assert not marker.exists()

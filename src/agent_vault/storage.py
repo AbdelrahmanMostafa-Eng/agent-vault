@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import db, schema
+from . import db, fs, schema
 from .errors import RepositoryError, ValidationError
 from .locking import VaultLock
 from .models import MEMORY_KINDS, Memory, ProjectState
@@ -108,9 +108,7 @@ def add_memory(root: Path, memory: Memory) -> Memory:
             raise RepositoryError(
                 f"Unable to write memory to the Agent-Vault database: {db.translate(exc)}"
             ) from exc
-        from .fs import durable_step
-
-        durable_step("record.committed")
+        fs.durable_step("record.committed")
     return memory
 
 

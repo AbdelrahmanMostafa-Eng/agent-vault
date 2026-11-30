@@ -7,10 +7,12 @@ uses the crash-safe switch protocol described there.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 import stat
 import tempfile
+import time
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -373,6 +375,34 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     return resolved
 
 
+_STALE_AFTER_SECONDS = 600
+
+
+def _remove_stale_backup_temporaries(destination: Path) -> None:
+    """Delete what a killed backup to the same destination left behind.
+
+    A temporary archive contains the key, so it must not linger. Only names
+    that this module creates for this destination, older than ten minutes
+    (so a concurrent backup to the same path is not disturbed), are removed.
+    """
+    pattern = re.compile(
+        rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[A-Za-z0-9_]+)"
+    )
+    now = time.time()
+    for entry in destination.parent.iterdir():
+        if not pattern.fullmatch(entry.name) or fs.is_link(entry):
+            continue
+        try:
+            if now - entry.lstat().st_mtime < _STALE_AFTER_SECONDS:
+                continue
+            if entry.is_dir():
+                fs.remove_tree(entry)
+            else:
+                entry.unlink()
+        except OSError:
+            continue
+
+
 def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
     """Create a verified backup archive containing the database and its key."""
     paths = vault_paths(root)
@@ -384,6 +414,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
     except OSError as exc:
         raise LifecycleError("Unable to create the backup destination directory") from exc
     with open_vault(paths, write=False) as session:
+        _remove_stale_backup_temporaries(destination)
         check_session(session)
         scratch = Path(
             tempfile.mkdtemp(prefix=f".{destination.name}.snapshot-", dir=destination.parent)
@@ -392,6 +423,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
             fs.ensure_self_ignoring(scratch)
             snapshot = scratch / DATABASE_FILENAME
             snapshot_database(paths.db, snapshot)
+            fs.durable_step("backup.snapshot-written")
             manifest = build_manifest(snapshot, session.master)
             write_archive(destination, snapshot, session.master, manifest, overwrite=overwrite)
         except (OSError, sqlite3.Error) as exc:
@@ -515,6 +547,7 @@ def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
     try:
         assert temporary is not None
         manifest = _stage(source, temporary, paths.root)
+        fs.durable_step("restore.staged")
         install_root_temp_dir(temporary, paths)
         temporary = None
     finally:
@@ -534,6 +567,7 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
         fs.make_private_dir(staging)
         try:
             manifest = _stage(source, staging, paths.root)
+            fs.durable_step("restore.staged")
             preserved = _preserve_current(paths)
             fs.durable_step("restore.preserved")
             fs.write_atomic(paths.pending_key, load_key(staging / KEY_FILENAME))

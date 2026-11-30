@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import fs
 from .errors import AgentVaultError, RepositoryError, VaultBusyError
 from .fs import IS_DARWIN, reject_link
 
@@ -96,11 +97,13 @@ def transaction(connection: sqlite3.Connection) -> Iterator[None]:
     connection.execute("BEGIN IMMEDIATE")
     try:
         yield
+        fs.durable_step("sqlite.before-commit")
     except BaseException:
         if connection.in_transaction:
             connection.execute("ROLLBACK")
         raise
     connection.execute("COMMIT")
+    fs.durable_step("sqlite.committed")
 
 
 def set_rollback_journal(connection: sqlite3.Connection) -> None:

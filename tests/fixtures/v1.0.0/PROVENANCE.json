@@ -1,0 +1,15 @@
+{
+  "pinned_commit": "3b2baca519a8d2f7f00d87d855a7c69ca727dd64",
+  "agent_vault_version": "1.0.0",
+  "python": "3.13.18",
+  "modules": {
+    "__init__.py": "bb320c2cea949602339fe067553c02f242d2022f661dee40cc1782be2b887fa4",
+    "__main__.py": "b946fc0b2c17dd802e50f0b9b1cbf7305a051acf3b211c77fa76db9043fb1743",
+    "cli.py": "c07c63f368994e7b5d3c95018535a35d1cbfe460a3cedda56e26cbce3b9bfc36",
+    "crypto.py": "daec1778b4957bfd911ad09d63a4e87fa1994b750add1bf660fd3e0a3360b3ad",
+    "lifecycle.py": "716136770439217e0c2842460f64b302e53426805936f991db88015a1728f55f",
+    "models.py": "b929dd88c0d1a52536433df6b035b1605a6a1620c3ddbd5b871aae386cb1fca1",
+    "storage.py": "7dea1486aac47cce633c137baf567f87ddcc55580b1ee7f1c010bc0ccc98cb4a",
+    "validation.py": "d34a0dcd2bf32df80a7bb04bc5cb7de5ed8bd5afe9ff3395248d7cb2cea84bd1"
+  }
+}

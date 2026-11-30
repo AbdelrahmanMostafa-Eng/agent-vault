@@ -1,0 +1,85 @@
+{
+  "case": "rotation-crash-2",
+  "generated_by": "agent-vault 1.0.0",
+  "description": "1.0.0 rotate-key killed before the second 'prepared' journal write; old.db/old.key/new.db/new.key exist.",
+  "schema_version": "1.1",
+  "fetch_before_rotation": {
+    "schema_version": "1.0",
+    "project": {
+      "project_id": "571c2f0b-cc4c-4fe7-93b4-b284ae509bb7",
+      "name": "Fixture Project",
+      "root_path": "/tmp/av-fixtures-dhvu370o/rotation-crash-2",
+      "created_at": "2026-11-30T05:32:07Z"
+    },
+    "memories": [
+      {
+        "id": "fixture-0005",
+        "kind": "note",
+        "content": "A note tagged like a kind.",
+        "tags": [
+          "decision",
+          "note"
+        ],
+        "source": null,
+        "sensitivity": "normal",
+        "created_at": "2026-08-23T12:00:00Z"
+      },
+      {
+        "id": "fixture-0004",
+        "kind": "todo",
+        "content": "line 00000: synthetic overflow-page content\nline 00001: synthetic overflow-page content\nline 00002: synthetic overflow-page content\nline 00003: synthetic overflow-page content\nline 00004: synthetic overflow-page content\nline 00005: synthetic overflow-page content\nline 00006: synthetic overflow-page content\nline 00007: synthetic overflow-page content\nline 00008: synthetic overflow-page content\nline 00009: synthetic overflow-page content\nline 00010: synthetic overflow-page content\nline 00011: synthetic overflow-page content\nline 00012: synthetic overflow-page content\nline 00013: synthetic overflow-page content\nline 00014: synthetic overflow-page content\nline 00015: synthetic overflow-page content\nline 00016: synthetic overflow-page content\nline 00017: synthetic overflow-page content\nline 00018: synthetic overflow-page content\nline 00019: synthetic overflow-page content\nline 00020: synthetic overflow-page content\nline 00021: synthetic overflow-page content\nline 00022: synthetic overflow-page content\nline 00023: synthetic overflow-page content\nline 00024: synthetic overflow-page content\nline 00025: synthetic overflow-page content\nline 00026: synthetic overflow-page content\nline 00027: synthetic overflow-page content\nline 00028: synthetic overflow-page content\nline 00029: synthetic overflow-page content\nline 00030: synthetic overflow-page content\nline 00031: synthetic overflow-page content\nline 00032: synthetic overflow-page content\nline 00033: synthetic overflow-page content\nline 00034: synthetic overflow-page content\nline 00035: synthetic overflow-page content\nline 00036: synthetic overflow-page content\nline 00037: synthetic overflow-page content\nline 00038: synthetic overflow-page content\nline 00039: synthetic overflow-page content\nline 00040: synthetic overflow-page content\nline 00041: synthetic overflow-page content\nline 00042: synthetic overflow-page content\nline 00043: synthetic overflow-page content\nline 00044: synthetic overflow-page content\nline 00045: synthetic overflow-page content\nline 00046: synthetic overflow-page content\nline 00047: synthetic overflow-page content\nline 00048: synthetic overflow-page content\nline 00049: synthetic overflow-page content\nline 00050: synthetic overflow-page content\nline 00051: synthetic overflow-page content\nline 00052: synthetic overflow-page content\nline 00053: synthetic overflow-page content\nline 00054: synthetic overflow-page content\nline 00055: synthetic overflow-page content\nline 00056: synthetic overflow-page content\nline 00057: synthetic overflow-page content\nline 00058: synthetic overflow-page content\nline 00059: synthetic overflow-page content\nline 00060: synthetic overflow-page content\nline 00061: synthetic overflow-page content\nline 00062: synthetic overflow-page content\nline 00063: synthetic overflow-page content\nline 00064: synthetic overflow-page content\nline 00065: synthetic overflow-page content\nline 00066: synthetic overflow-page content\nline 00067: synthetic overflow-page content\nline 00068: synthetic overflow-page content\nline 00069: synthetic overflow-page content\nline 00070: synthetic overflow-page content\nline 00071: synthetic overflow-page content\nline 00072: synthetic overflow-page content\nline 00073: synthetic overflow-page content\nline 00074: synthetic overflow-page content\nline 00075: synthetic overflow-page content\nline 00076: synthetic overflow-page content\nline 00077: synthetic overflow-page content\nline 00078: synthetic overflow-page content\nline 00079: synthetic overflow-page content\nline 00080: synthetic overflow-page content\nline 00081: synthetic overflow-page content\nline 00082: synthetic overflow-page content\nline 00083: synthetic overflow-page content\nline 00084: synthetic overflow-page content\nline 00085: synthetic overflow-page content\nline 00086: synthetic overflow-page content\nline 00087: synthetic overflow-page content\nline 00088: synthetic overflow-page content\nline 00089: synthetic overflow-page content\nline 00090: synthetic overflow-page content\nline 00091: synthetic overflow-page content\nline 00092: synthetic overflow-page content\nline 00093: synthetic overflow-page content\nline 00094: synthetic overflow-page content\nline 00095: synthetic overflow-page content\nline 00096: synthetic overflow-page content\nline 00097: synthetic overflow-page content\nline 00098: synthetic overflow-page content\nline 00099: synthetic overflow-page content\nline 00100: synthetic overflow-page content\nline 00101: synthetic overflow-page content\nline 00102: synthetic overflow-page content\nline 00103: synthetic overflow-page content\nline 00104: synthetic overflow-page content\nline 00105: synthetic overflow-page content\nline 00106: synthetic overflow-page content\nline 00107: synthetic overflow-page content\nline 00108: synthetic overflow-page content\nline 00109: synthetic overflow-page content\nline 00110: synthetic overflow-page content\nline 00111: synthetic overflow-page content\nline 00112: synthetic overflow-page content\nline 00113: synthetic overflow-page content\nline 00114: synthetic overflow-page content\nline 00115: synthetic overflow-page content\nline 00116: synthetic overflow-page content\nline 00117: synthetic overflow-page content\nline 00118: synthetic overflow-page content\nline 00119: synthetic overflow-page content\nline 00120: synthetic overflow-page content\nline 00121: synthetic overflow-page content\nline 00122: synthetic overflow-page content\nline 00123: synthetic overflow-page content\nline 00124: synthetic overflow-page content\nline 00125: synthetic overflow-page content\nline 00126: synthetic overflow-page content\nline 00127: synthetic overflow-page content\nline 00128: synthetic overflow-page content\nline 00129: synthetic overflow-page content\nline 00130: synthetic overflow-page content\nline 00131: synthetic overflow-page content\nline 00132: synthetic overflow-page content\nline 00133: synthetic overflow-page content\nline 00134: synthetic overflow-page content\nline 00135: synthetic overflow-page content\nline 00136: synthetic overflow-page content\nline 00137: synthetic overflow-page content\nline 00138: synthetic overflow-page content\nline 00139: synthetic overflow-page content\nline 00140: synthetic overflow-page content\nline 00141: synthetic overflow-page content\nline 00142: synthetic overflow-page content\nline 00143: synthetic overflow-page content\nline 00144: synthetic overflow-page content\nline 00145: synthetic overflow-page content\nline 00146: synthetic overflow-page content\nline 00147: synthetic overflow-page content\nline 00148: synthetic overflow-page content\nline 00149: synthetic overflow-page content\nline 00150: synthetic overflow-page content\nline 00151: synthetic overflow-page content\nline 00152: synthetic overflow-page content\nline 00153: synthetic overflow-page content\nline 00154: synthetic overflow-page content\nline 00155: synthetic overflow-page content\nline 00156: synthetic overflow-page content\nline 00157: synthetic overflow-page content\nline 00158: synthetic overflow-page content\nline 00159: synthetic overflow-page content\nline 00160: synthetic overflow-page content\nline 00161: synthetic overflow-page content\nline 00162: synthetic overflow-page content\nline 00163: synthetic overflow-page content\nline 00164: synthetic overflow-page content\nline 00165: synthetic overflow-page content\nline 00166: synthetic overflow-page content\nline 00167: synthetic overflow-page content\nline 00168: synthetic overflow-page content\nline 00169: synthetic overflow-page content\nline 00170: synthetic overflow-page content\nline 00171: synthetic overflow-page content\nline 00172: synthetic overflow-page content\nline 00173: synthetic overflow-page content\nline 00174: synthetic overflow-page content\nline 00175: synthetic overflow-page content\nline 00176: synthetic overflow-page content\nline 00177: synthetic overflow-page content\nline 00178: synthetic overflow-page content\nline 00179: synthetic overflow-page content\nline 00180: synthetic overflow-page content\nline 00181: synthetic overflow-page content\nline 00182: synthetic overflow-page content\nline 00183: synthetic overflow-page content\nline 00184: synthetic overflow-page content\nline 00185: synthetic overflow-page content\nline 001",
+        "tags": [],
+        "source": "generator",
+        "sensitivity": "normal",
+        "created_at": "2026-08-22T00:00:00Z"
+      },
+      {
+        "id": "fixture-0003",
+        "kind": "constraint",
+        "content": "The service must remain offline-capable.",
+        "tags": [
+          "architecture"
+        ],
+        "source": "planning.md",
+        "sensitivity": "secret",
+        "created_at": "2026-08-21T10:30:00Z"
+      },
+      {
+        "id": "fixture-0002",
+        "kind": "fact",
+        "content": "Multiline\ncontent with tabs\tand unicode: 第一行 ✓ émoji-free",
+        "tags": [
+          "unicode-✓",
+          "fact"
+        ],
+        "source": null,
+        "sensitivity": "private",
+        "created_at": "2026-08-21T10:30:00Z"
+      },
+      {
+        "id": "fixture-0001",
+        "kind": "decision",
+        "content": "Use SQLite for the local memory store.",
+        "tags": [
+          "storage",
+          "architecture"
+        ],
+        "source": "design.md",
+        "sensitivity": "normal",
+        "created_at": "2026-08-20T09:00:00Z"
+      }
+    ]
+  },
+  "files": [
+    ".agentvault/.operation.lock",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/.journal.json.b1625aa7195f4792a28b69c63d4c7633.tmp",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/journal.json",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/new.db",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/new.db-wal",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/new.key",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/old.db",
+    ".agentvault/.rotation-db533c44402846128b4baa7c092c3502/old.key",
+    ".agentvault/context.db",
+    ".agentvault/context.key"
+  ]
+}

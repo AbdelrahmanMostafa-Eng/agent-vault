@@ -348,13 +348,25 @@ def recover(paths: VaultPaths) -> None:
     finalize_pending_key(paths)
 
 
-def protect_storage(paths: VaultPaths) -> None:
-    """Re-apply Git exclusion and owner-only permissions (exclusive lock held)."""
+def protect_storage(paths: VaultPaths, *, include_key: bool = False) -> bool:
+    """Re-apply Git exclusion and owner-only permissions (exclusive lock held).
+
+    The key file is only checked, not changed, unless ``include_key`` is set
+    (``verify --repair``): a key that was readable by others may already have
+    been read, and the person should hear about it rather than have it fixed
+    silently. Returns whether the key's permissions were tightened.
+    """
     fs.ensure_self_ignoring(paths.storage)
     fs.harden_dir(paths.storage)
-    for path in (paths.db, paths.key, paths.lock):
+    for path in (paths.db, paths.lock):
         if path.is_file() and not fs.is_link(path):
             fs.harden_file(path)
+    tightened = False
+    for key in (paths.key, paths.pending_key):
+        if include_key and key.is_file() and not fs.is_link(key) and fs.permission_problem(key):
+            fs.harden_file(key)
+            tightened = True
+    return tightened
 
 
 def _protect_best_effort(paths: VaultPaths) -> None:

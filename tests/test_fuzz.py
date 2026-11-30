@@ -11,7 +11,6 @@ import contextlib
 import io
 import json
 import random
-import shutil
 import struct
 import zipfile
 from pathlib import Path
@@ -21,6 +20,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from agent_vault.cli import main
+from tests.helpers import copy_vault_tree
 
 SETTINGS = settings(
     max_examples=40,
@@ -65,7 +65,7 @@ def archive(template: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def _fresh(template: Path, base: Path) -> Path:
     root = base / "project"
-    shutil.copytree(template, root)
+    copy_vault_tree(template, root)
     return root
 
 

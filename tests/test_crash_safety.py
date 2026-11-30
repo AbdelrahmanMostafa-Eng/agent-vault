@@ -13,7 +13,6 @@ command there with `os._exit`, and checks that:
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 import sys
 import zipfile
@@ -23,7 +22,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import REPO, cli_env, copy_fixture, fixture_info, memories_of, run_cli
+from tests.helpers import (
+    REPO,
+    cli_env,
+    copy_fixture,
+    copy_vault_tree,
+    fixture_info,
+    memories_of,
+    run_cli,
+)
 
 DRIVER = REPO / "tests" / "crash_driver.py"
 CRASHED = 86
@@ -245,12 +252,12 @@ def test_killed_at_every_crash_point_the_vault_is_old_or_new(
     template.mkdir()
     template_root = scenario.setup(template)
     probe = tmp_path / "probe"
-    shutil.copytree(template, probe, symlinks=True)
+    copy_vault_tree(template, probe)
     probe_root = probe / template_root.relative_to(template)
     points = crash_points(scenario.args(probe_root, probe))
     for index, point in enumerate(points):
         base = tmp_path / f"crash-{index}"
-        shutil.copytree(template, base, symlinks=True)
+        copy_vault_tree(template, base)
         root = base / template_root.relative_to(template)
         if scenario.known_before is not None:
             before = scenario.known_before

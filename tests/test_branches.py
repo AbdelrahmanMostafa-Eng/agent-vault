@@ -42,7 +42,7 @@ from agent_vault.validation import (
 )
 from agent_vault.vault import VaultPaths, open_vault, resolve_key, validate_project_row
 from tests.conftest import insert_raw_memory, make_memory, sql, vault_keys
-from tests.helpers import IS_WINDOWS, copy_fixture, run_cli
+from tests.helpers import IS_WINDOWS, copy_fixture, copy_vault_tree, run_cli
 
 posix_only = pytest.mark.skipif(IS_WINDOWS, reason="POSIX-specific behavior")
 
@@ -66,6 +66,10 @@ def test_fs_link_and_permission_failures(tmp_path: Path, monkeypatch: pytest.Mon
     target.write_bytes(b"x")
     with monkeypatch.context() as context:
         context.setattr(fs.os, "chmod", _raise(PermissionError(errno.EPERM, "denied")))
+        context.setattr(fs._winsec, "protect_file", _raise(PermissionError(errno.EPERM, "denied")))
+        context.setattr(
+            fs._winsec, "protect_directory", _raise(PermissionError(errno.EPERM, "denied"))
+        )
         with pytest.raises(RepositoryError, match="Unable to restrict Agent-Vault file"):
             fs.harden_file(target)
         with pytest.raises(RepositoryError, match="Unable to restrict Agent-Vault directory"):
@@ -868,7 +872,7 @@ def test_legacy_restore_repair_edges(tmp_path: Path, monkeypatch: pytest.MonkeyP
     root = copy_fixture("restore-crash", tmp_path / "project")
     previous = next(root.glob(".agentvault.previous-*"))
     twin = root / ".agentvault.previous-twin"
-    shutil.copytree(previous, twin)
+    copy_vault_tree(previous, twin)
     with pytest.raises(RecoveryRequiredError, match="more than one verifies"):
         verify(root, repair=True)
     shutil.rmtree(twin)

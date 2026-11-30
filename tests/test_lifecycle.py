@@ -655,3 +655,16 @@ def test_status_reports_without_decrypting(project: Path) -> None:
 def test_errors_share_one_base_class() -> None:
     for error in (LifecycleError, RepositoryError, ValidationError, RecoveryRequiredError):
         assert issubclass(error, AgentVaultError)
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX permission bits")
+def test_only_repair_tightens_a_key_that_was_readable_by_others(project: Path) -> None:
+    """A widened key is reported, never silently fixed by an ordinary write."""
+    key_path(project).chmod(0o644)
+    with pytest.raises(Exception, match="too broad"):
+        add_memory(project, make_memory())
+    assert stat.S_IMODE(key_path(project).stat().st_mode) == 0o644
+    report = verify(project, repair=True)
+    assert any("rotate-key" in action for action in report["repaired"])
+    assert stat.S_IMODE(key_path(project).stat().st_mode) == 0o600
+    add_memory(project, make_memory())

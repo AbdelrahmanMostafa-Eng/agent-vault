@@ -23,25 +23,48 @@ def fixture_info(case: str) -> dict[str, Any]:
     return data
 
 
+def restrict_tree(root: Path) -> None:
+    """Give copied vault files the owner-only access Agent-Vault itself creates.
+
+    On POSIX this is mode 0700/0600; on Windows a copied file inherits the
+    folder's access-control list, so the same owner-only DACL is applied.
+    """
+    from agent_vault import fs
+
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            continue
+        if path.is_dir():
+            fs.harden_dir(path)
+        elif path.is_file():
+            fs.harden_file(path)
+
+
+def copy_vault_tree(source: Path, destination: Path) -> Path:
+    shutil.copytree(source, destination, symlinks=True)
+    restrict_tree(destination)
+    return destination
+
+
 def copy_fixture(case: str, destination: Path) -> Path:
     """Copy a 1.0.0 fixture project root, restoring dot-prefixed names and private modes."""
 
     def copy(source: Path, target: Path) -> None:
         target.mkdir(parents=True, exist_ok=True)
-        if not IS_WINDOWS:
-            target.chmod(0o700)
         for entry in sorted(source.iterdir()):
             name = "." + entry.name[4:] if entry.name.startswith("dot-") else entry.name
             if entry.is_dir():
                 copy(entry, target / name)
             else:
                 shutil.copyfile(entry, target / name)
-                if not IS_WINDOWS:
-                    (target / name).chmod(0o600)
 
     copy(FIXTURES / case / "root", destination)
-    if not IS_WINDOWS:
-        destination.chmod(0o755)
+    for child in destination.iterdir():
+        if child.is_dir():
+            restrict_tree(child)
+            from agent_vault import fs
+
+            fs.harden_dir(child)
     return destination
 
 

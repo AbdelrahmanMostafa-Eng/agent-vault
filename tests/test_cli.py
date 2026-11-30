@@ -243,6 +243,7 @@ def test_terminal_control_and_bidi_characters_are_escaped_in_output(tmp_path: Pa
     assert json.loads(fetch.stdout)["memories"][0]["content"] == tricky
 
 
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows file names cannot contain control characters")
 def test_error_messages_escape_control_characters(tmp_path: Path) -> None:
     hostile = tmp_path / "evil\x1b[2Jname"
     hostile.mkdir()

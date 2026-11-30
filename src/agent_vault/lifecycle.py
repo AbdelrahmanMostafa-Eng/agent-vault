@@ -304,7 +304,11 @@ def _repair(root: Path) -> dict[str, Any]:
         )
     with VaultLock(paths.storage, exclusive=True):
         had_rotation = bool(legacy_rotation_dirs(paths))
-        protect_storage(paths)
+        if protect_storage(paths, include_key=True):
+            actions.append(
+                "restricted the key file to its owner; it was readable by others, so consider "
+                "'agent-vault rotate-key' and treat earlier copies of the key as exposed"
+            )
         recover(paths)
         if had_rotation:
             actions.append("resolved an interrupted 1.0.0 key rotation")

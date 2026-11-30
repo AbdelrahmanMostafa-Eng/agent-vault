@@ -145,10 +145,10 @@ def stream_member(
         )
     try:
         with bundle.open(info) as member:
+            # zipfile never yields more than the declared size and checks the
+            # CRC-32 at the end; a shorter stream is caught below.
             while chunk := member.read(CHUNK_BYTES):
                 size += len(chunk)
-                if size > info.file_size:
-                    raise LifecycleError("Backup archive member size is inconsistent")
                 digest.update(chunk)
                 if fd is not None:
                     view = memoryview(chunk)

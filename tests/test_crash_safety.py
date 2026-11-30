@@ -271,6 +271,7 @@ def _check_with_star(
         raise AssertionError(f"vault disappeared at {root}")
     try:
         check(root, base, before)
+        _then_a_write_finishes_recovery(root)
     except AssertionError:
         after = ids(root)
         new = after - before
@@ -278,6 +279,22 @@ def _check_with_star(
             assert_verifies(root)
             return
         raise
+
+
+def _then_a_write_finishes_recovery(root: Path) -> None:
+    """The next ordinary write finalizes whatever the crash left pending."""
+    if not (root / ".agentvault").exists():
+        return
+    before = ids(root)
+    result = run_cli("record", "after the crash", "--path", str(root))
+    assert result.returncode == 0, result.stderr
+    after = ids(root)
+    assert before <= after and len(after - before) == 1
+    storage = root / ".agentvault"
+    assert not (storage / "context.key.pending").exists()
+    assert not list(storage.glob(".staging-*"))
+    assert not list(storage.glob(".rotation-*"))
+    assert_verifies(root)
 
 
 def test_crash_points_cover_every_switch() -> None:

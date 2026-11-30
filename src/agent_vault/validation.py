@@ -237,7 +237,11 @@ def _reject_untrusted_ancestors(candidate: Path, message: str) -> None:
 def normalize_root(value: Path, *, must_exist: bool = True) -> Path:
     """Resolve a project path, refusing symlinked roots and untrusted parents."""
     candidate = Path(value).expanduser()
-    if is_link(candidate):
+    try:
+        linked = is_link(candidate)
+    except OSError as exc:
+        raise ValidationError("unable to inspect the project path") from exc
+    if linked:
         raise ValidationError("project path must not be a symlink")
     _reject_untrusted_ancestors(
         candidate,

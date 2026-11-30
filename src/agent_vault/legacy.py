@@ -29,10 +29,11 @@ from .vault import (
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
     VaultPaths,
+    decode_legacy_row,
     decode_row,
-    legacy_memories,
     legacy_restore_leftovers,
     legacy_rotation_dirs,
+    legacy_rows,
     read_project,
     stored_key_id,
 )
@@ -77,10 +78,10 @@ def probe_pair(database: Path, key: Path, scratch: Path) -> Probe | None:
                 keys = derive_keys(master)
                 ids = [
                     decode_row(row, master=master, keys=keys).id
-                    for row in connection.execute("SELECT id, payload FROM memories").fetchall()
+                    for row in connection.execute("SELECT id, payload FROM memories")
                 ]
             else:
-                ids = [memory.id for memory in legacy_memories(connection, master)]
+                ids = [decode_legacy_row(row, master).id for row in legacy_rows(connection)]
             db.set_rollback_journal(connection)
     except (AgentVaultError, OSError, ValueError):
         return None

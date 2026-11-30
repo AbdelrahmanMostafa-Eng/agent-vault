@@ -255,11 +255,13 @@ def _rebuild_index(session: Session) -> int:
         existing: dict[str, set[str]] = {}
         for row in connection.execute("SELECT memory_id, tag_token FROM memory_tags").fetchall():
             existing.setdefault(str(row[0]), set()).add(str(row[1]))
-        rows = connection.execute(
-            "SELECT id, created_at, payload, sort_key, kind_token FROM memories"
-        ).fetchall()
+        ids = [row[0] for row in connection.execute("SELECT id FROM memories")]
         valid_ids = set()
-        for row in rows:
+        for memory_id in ids:
+            row = connection.execute(
+                "SELECT id, created_at, payload, sort_key, kind_token FROM memories WHERE id = ?",
+                (memory_id,),
+            ).fetchone()
             memory = session.decode(row)
             valid_ids.add(memory.id)
             kind = index_token(keys.index_key, "kind", memory.kind)
@@ -603,8 +605,11 @@ def rotate_key(root: Path) -> dict[str, Any]:
         count = 0
         try:
             with db.transaction(connection):
-                rows = connection.execute("SELECT id, payload FROM memories")
-                for row in rows.fetchall():
+                ids = [row[0] for row in connection.execute("SELECT id FROM memories")]
+                for memory_id in ids:
+                    row = connection.execute(
+                        "SELECT id, payload FROM memories WHERE id = ?", (memory_id,)
+                    ).fetchone()
                     memory = session.decode(row)
                     connection.execute(
                         "UPDATE memories SET payload = ?, kind_token = ? WHERE id = ?",
@@ -627,7 +632,7 @@ def rotate_key(root: Path) -> dict[str, Any]:
                 pass
             raise
         fs.durable_step("rotate.committed")
-        for row in connection.execute("SELECT id, payload FROM memories").fetchall():
+        for row in connection.execute("SELECT id, payload FROM memories"):
             decode_row(row, master=new_master, keys=new_keys)
         fs.replace_durably(paths.pending_key, paths.key)
         fs.durable_step("rotate.key-installed")

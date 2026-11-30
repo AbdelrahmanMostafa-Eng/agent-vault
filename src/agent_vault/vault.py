@@ -484,7 +484,7 @@ def create_database(path: Path, master: bytes, project: dict[str, str]) -> None:
     fs.harden_file(path)
 
 
-def _legacy_rows(connection: sqlite3.Connection) -> sqlite3.Cursor:
+def legacy_rows(connection: sqlite3.Connection) -> sqlite3.Cursor:
     return connection.execute(
         "SELECT id, created_at, payload FROM memories ORDER BY created_at DESC, id DESC"
     )
@@ -499,7 +499,7 @@ def decode_legacy_row(row: sqlite3.Row, master: bytes) -> Memory:
 
 def legacy_memories(connection: sqlite3.Connection, master: bytes) -> list[Memory]:
     """Decode every 1.x row, checking identity and timestamp binding."""
-    return [decode_legacy_row(row, master) for row in _legacy_rows(connection).fetchall()]
+    return [decode_legacy_row(row, master) for row in legacy_rows(connection).fetchall()]
 
 
 def migrate_database(path: Path, master: bytes, *, root_path: str | None = None) -> schema.Version:
@@ -523,7 +523,7 @@ def migrate_database(path: Path, master: bytes, *, root_path: str | None = None)
             connection.execute("DROP INDEX IF EXISTS memories_created_at_idx")
             connection.execute("DROP INDEX IF EXISTS memories_kind_token_idx")
             connection.execute(_memories_ddl("memories_v2"))
-            for row in _legacy_rows(connection):
+            for row in legacy_rows(connection):
                 insert_memory(connection, keys, decode_legacy_row(row, master), table="memories_v2")
             connection.execute("DROP TABLE memories")
             connection.execute("ALTER TABLE memories_v2 RENAME TO memories")
@@ -557,7 +557,7 @@ def migrate_locked(paths: VaultPaths) -> dict[str, str]:
         with db.connect(paths.db) as connection:
             schema.check_shape(connection, version)
             read_project(connection)
-            for row in _legacy_rows(connection):
+            for row in legacy_rows(connection):
                 decode_legacy_row(row, master)
     except RepositoryError as exc:
         raise RepositoryError(f"Schema migration failed; no changes were committed: {exc}") from exc

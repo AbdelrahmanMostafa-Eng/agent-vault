@@ -46,8 +46,9 @@ from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
     VaultPaths,
+    decode_legacy_row,
     decode_row,
-    legacy_memories,
+    legacy_rows,
     read_project,
     stored_key_id,
 )
@@ -234,15 +235,18 @@ def summarize_database(path: Path, master: bytes) -> DatabaseSummary:
             keys = derive_keys(master)
             if stored_key_id(connection) != keys.key_id:
                 raise LifecycleError("The key does not belong to this database")
-            rows = connection.execute("SELECT id, created_at, payload FROM memories").fetchall()
-            for row in rows:
+            count = 0
+            for row in connection.execute("SELECT id, created_at, payload FROM memories"):
                 memory = decode_row(row, master=master, keys=keys)
                 if memory.created_at != row["created_at"]:
                     raise LifecycleError(f"Memory {memory.id} timestamp is inconsistent")
-            count = len(rows)
+                count += 1
             key_id: str | None = keys.key_id
         else:
-            count = len(legacy_memories(connection, master))
+            count = 0
+            for row in legacy_rows(connection):
+                decode_legacy_row(row, master)
+                count += 1
             key_id = None
     return DatabaseSummary(project["project_id"], schema.format_version(version), count, key_id)
 

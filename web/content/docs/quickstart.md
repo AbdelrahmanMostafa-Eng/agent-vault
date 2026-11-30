@@ -58,7 +58,8 @@ while the command runs. For anything sensitive, pass it on standard input or in
 a file:
 
 ```bash
-printf '%s\n' 'The recovery contact is the on-call owner.' | agent-vault record --stdin --kind fact --sensitivity private
+printf '%s\n' 'The recovery contact is the on-call owner.' |
+  agent-vault record --stdin --kind fact --sensitivity private
 agent-vault record --file note.txt --kind note --sensitivity secret
 ```
 

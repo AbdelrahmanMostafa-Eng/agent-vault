@@ -62,7 +62,7 @@ should call the CLI and parse its output rather than read
 ## Filters and paging
 
 ```bash
-agent-vault fetch PATH --kind decision --tag architecture --offset 20 --limit 20 --pretty
+agent-vault fetch PATH --kind decision --tag architecture --limit 20 --offset 20
 ```
 
 `--kind` and `--tag` select memories of that kind and with that tag (tags are
@@ -94,7 +94,7 @@ anything sensitive, because arguments are visible in shell history and the
 process list:
 
 ```bash
-cat private-note.txt | agent-vault record --stdin --kind note --sensitivity private
+cat private-note.txt | agent-vault record --stdin --sensitivity private
 ```
 
 On success `record` prints `{"status": "recorded", "memory": {...}}` with the

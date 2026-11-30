@@ -65,7 +65,7 @@ temporary directory (Git-ignored, never holding the only copy of anything);
 `status` lists it under `incomplete_initializations`, and `verify --repair`
 removes it once it is ten minutes old.
 
-## verify --repair
+## `verify --repair`
 
 `agent-vault verify --repair PATH` is the one explicit repair command. It:
 

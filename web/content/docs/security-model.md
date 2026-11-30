@@ -2,8 +2,7 @@
 
 Agent-Vault is a local store for one person's (or one machine account's)
 project memory. This page says what it protects, by which mechanism, and what
-it does not protect. Both lists matter equally. Agent-Vault has not had an
-independent security review.
+it does not protect. Agent-Vault has not had an independent security review.
 
 ## The most important limit
 

@@ -55,8 +55,8 @@ grow with the archive. Free disk space is checked before writing or extracting.
 ## Restore into a new directory
 
 ```bash
-agent-vault restore ~/agent-vault-backups/checkout-service.zip --path recovered-project
-agent-vault verify recovered-project
+agent-vault restore ~/agent-vault-backups/checkout-service.zip --path recovered
+agent-vault verify recovered
 ```
 
 The archive is extracted into a private temporary directory, every member is

@@ -158,8 +158,17 @@ def _check_constraints(connection: sqlite3.Connection, tables: set[str], message
             raise RepositoryError(message)
 
 
+_AROUND_PUNCTUATION = re.compile(r"\s*([(),])\s*")
+
+
 def _normalized(sql: str) -> str:
-    return " ".join(sql.split())
+    """A statement with layout differences removed: whitespace and identifier quotes.
+
+    SQLite stores each CREATE statement as it was written, and a renamed
+    table's statement is rewritten with the new name quoted; neither changes
+    what the statement defines.
+    """
+    return _AROUND_PUNCTUATION.sub(r"\1", " ".join(sql.split())).replace('"', "")
 
 
 def _canonical_objects() -> set[tuple[str, str, str]]:

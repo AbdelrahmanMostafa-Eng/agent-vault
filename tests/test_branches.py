@@ -1066,3 +1066,40 @@ def test_interrupts_are_not_held_back_off_the_main_thread() -> None:
     thread.start()
     thread.join()
     assert entered == [True]
+
+
+def test_layouts_written_by_the_first_1_1_0_build_are_accepted() -> None:
+    """The first merged 1.1.0 build upgraded 1.0.0 vaults with these exact statements.
+
+    They define the same tables as the current ones, written differently, and
+    such vaults must keep opening.
+    """
+    statements = [
+        "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
+        "CREATE TABLE project ( id INTEGER PRIMARY KEY CHECK (id = 1), project_id TEXT NOT NULL "
+        "UNIQUE, name TEXT NOT NULL, root_path TEXT NOT NULL, created_at TEXT NOT NULL )",
+        "CREATE TABLE memories_v2 (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, sort_key TEXT "
+        "NOT NULL, kind_token TEXT NOT NULL, payload BLOB NOT NULL)",
+        'ALTER TABLE memories_v2 RENAME TO "memories"',
+        "CREATE TABLE memory_tags (memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE "
+        "CASCADE, tag_token TEXT NOT NULL, PRIMARY KEY (memory_id, tag_token))",
+        "CREATE INDEX memories_sort_idx ON memories(sort_key DESC, id DESC)",
+        "CREATE INDEX memories_kind_token_idx ON memories(kind_token)",
+        "CREATE INDEX memory_tags_tag_token_idx ON memory_tags(tag_token)",
+    ]
+    connection = sqlite3.connect(":memory:")
+    try:
+        for statement in statements:
+            connection.execute(statement)
+        assert any(
+            '"memories"' in str(row[0])
+            for row in connection.execute("SELECT sql FROM sqlite_master WHERE name = 'memories'")
+        )
+        schema.check_shape(connection, schema.CURRENT_VERSION)
+        connection.execute("DROP INDEX memories_kind_token_idx")
+        connection.execute("CREATE INDEX memories_kind_token_idx ON memories(kind_token DESC)")
+        with pytest.raises(RepositoryError, match="does not match schema 2.0"):
+            schema.check_shape(connection, schema.CURRENT_VERSION)
+    finally:
+        connection.close()

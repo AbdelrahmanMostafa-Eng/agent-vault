@@ -165,7 +165,7 @@ agent-vault restore [-h] [--path PATH] [--force] archive
 | `0` | Success. Standard output holds exactly one JSON document. |
 | `1` | Operational failure (missing or damaged vault, busy lock, refused path). One `agent-vault: error: ...` line on standard error. |
 | `2` | Malformed usage (unknown option, missing argument, invalid number). |
-| `130` | Interrupted with Ctrl+C. Nothing partial is committed. |
+| `130` | Interrupted with Ctrl+C. Every change is one atomic step, so the command either completed or changed nothing; `status` shows which. |
 
 Errors never print a traceback, a key, plaintext memory content or ciphertext.
 Warnings (for example vault files tracked by Git) go to standard error as

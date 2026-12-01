@@ -114,6 +114,26 @@ def test_symlinked_parent_owned_by_another_user_is_refused(
         validate_archive_path(alias / "backup.zip")
 
 
+def test_dot_dot_after_a_link_does_not_skip_the_owner_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`link/../project` is resolved through `link`, so `link` is an ancestor to check."""
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "sub").mkdir(parents=True)
+    (elsewhere / "project").mkdir()
+    (tmp_path / "project").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(elsewhere / "sub", target_is_directory=True)
+    sneaky = tmp_path / "link" / ".." / "project"
+    assert normalize_root(sneaky) == (elsewhere / "project").resolve()
+    monkeypatch.setattr(validation_module, "trusted_link", lambda path: path != link)
+    assert normalize_root(tmp_path / "project") == (tmp_path / "project").resolve()
+    with pytest.raises(ValidationError, match="owned by another user"):
+        normalize_root(sneaky)
+    with pytest.raises(ValidationError, match="archive parent"):
+        validate_archive_path(tmp_path / "link" / ".." / "backup.zip")
+
+
 def test_restore_parent_must_exist(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="restore parent"):
         normalize_root(tmp_path / "missing" / "repository", must_exist=False)
@@ -200,3 +220,20 @@ def test_timestamps_parse_identically_on_every_python() -> None:
     for bad in ("2026-13-01T00:00:00Z", "2026-01-01T00:00:00+24:00", "2026-01-01T25:00:00Z"):
         with pytest.raises(ValidationError):
             validate_timestamp(bad)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0999-06-01T00:00:00+00:00", "0999-06-01T00:00:00.000000Z"),
+        ("0001-01-01T00:30:00+01:00", "0001-01-01T00:00:00.000000Z"),
+        ("9999-12-31T23:00:00-05:00", "9999-12-31T23:59:59.999999Z"),
+        ("2026-11-30T14:46:13+02:00", "2026-11-30T12:46:13.000000Z"),
+    ],
+)
+def test_sort_keys_have_one_width_across_the_whole_range(value: str, expected: str) -> None:
+    """Values 1.0.0 accepted must neither break the order nor make a vault unreadable."""
+    assert canonical_sort_key(value) == expected
+    assert sorted(
+        [canonical_sort_key(value), canonical_sort_key("2000-01-01T00:00:00Z")]
+    ) == sorted([expected, "2000-01-01T00:00:00.000000Z"])

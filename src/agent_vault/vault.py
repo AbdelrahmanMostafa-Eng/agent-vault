@@ -60,6 +60,7 @@ from .errors import (
 )
 from .locking import LOCK_FILENAME, VaultLock
 from .models import Memory, utc_now
+from .output import shell_command
 from .validation import (
     canonical_sort_key,
     default_project_name,
@@ -147,21 +148,43 @@ def move_aside_legacy_rotations(paths: VaultPaths, label: str) -> Path | None:
     database. They are kept, not deleted: they may hold the only copy of
     something.
     """
-    directories = legacy_rotation_dirs(paths)
+    return _move_into_backups(paths, legacy_rotation_dirs(paths), f"{label}-1.0.0-rotation")
+
+
+def move_aside_legacy_restore_leftovers(paths: VaultPaths) -> Path | None:
+    """Move 1.0.0 ``.agentvault.previous-*``/``.agentvault.restore-*`` into ``backups/``.
+
+    Only for leftovers next to an existing vault (exclusive lock held): 1.0.0
+    was killed after installing the new vault and before deleting the old one.
+    They hold an older key and database, so they are kept inside the vault,
+    where Git ignores them, rather than deleted.
+    """
+    return _move_into_backups(paths, legacy_restore_leftovers(paths.root), "1.0.0-restore")
+
+
+def _move_into_backups(paths: VaultPaths, directories: list[Path], label: str) -> Path | None:
     if not directories:
         return None
     for directory in directories:
-        fs.reject_link(directory, "interrupted key rotation directory")
+        fs.reject_link(directory, "Agent-Vault 1.0.0 leftover directory")
     fs.make_private_dir(paths.backups, exist_ok=True)
     stamp = utc_now().replace("-", "").replace(":", "")
-    target = paths.backups / f"{label}-1.0.0-rotation-{stamp}-{uuid.uuid4().hex[:8]}"
+    target = paths.backups / f"{label}-{stamp}-{uuid.uuid4().hex[:8]}"
     fs.make_private_dir(target)
+    parents = {directory.parent for directory in directories}
     for directory in directories:
         os.replace(directory, target / directory.name)
     fs.fsync_dir(target)
-    fs.fsync_dir(paths.storage)
-    fs.durable_step("legacy.rotation-moved-aside")
+    for parent in parents:
+        fs.fsync_dir(parent)
+    fs.durable_step("legacy.leftovers-moved-aside")
     return target
+
+
+def ignore_legacy_restore_leftovers(root: Path) -> None:
+    """Make 1.0.0 restore leftovers ignore themselves in Git (they hold a key)."""
+    for leftover in legacy_restore_leftovers(root):
+        fs.ensure_self_ignoring(leftover)
 
 
 def legacy_restore_leftovers(root: Path) -> list[Path]:
@@ -175,9 +198,12 @@ def root_temp_dirs(root: Path) -> list[Path]:
 
 
 def automatic_backups(paths: VaultPaths) -> list[Path]:
+    """Finished automatic backups (hidden temporary files of an unfinished one excluded)."""
     if not paths.backups.is_dir():
         return []
-    return sorted(path for path in paths.backups.iterdir() if path.is_file())
+    return sorted(
+        path for path in paths.backups.iterdir() if path.is_file() and not path.name.startswith(".")
+    )
 
 
 # --- Sessions ---------------------------------------------------------------------
@@ -299,10 +325,10 @@ def _check_storage(paths: VaultPaths) -> None:
     leftovers = legacy_restore_leftovers(paths.root)
     if leftovers:
         names = ", ".join(path.name for path in leftovers)
+        repair = shell_command("agent-vault", "verify", "--repair", str(paths.root))
         raise RecoveryRequiredError(
             f"Agent-Vault found an interrupted restore from Agent-Vault 1.0.0 ({names}); the "
-            f"vault data is kept there. Run 'agent-vault verify --repair {paths.root}' to put "
-            "the last complete vault back."
+            f"vault data is kept there. Run {repair} to put the last complete vault back."
         )
     raise RepositoryError(
         f"Agent-Vault is not initialized at {paths.root}. Run 'agent-vault init' first."
@@ -332,7 +358,11 @@ def _session(paths: VaultPaths, *, exclusive: bool) -> Iterator[Session]:
 
 
 def _remove_orphans(paths: VaultPaths) -> None:
-    """Delete temporary files and staging directories that no state references."""
+    """Delete temporary files and staging directories that no state references.
+
+    That includes what a killed automatic backup left in ``backups/``: a
+    temporary archive holds the key, so it must not linger.
+    """
     changed = False
     for entry in paths.storage.iterdir():
         if entry.name.startswith(STAGING_PREFIX) and entry.is_dir():
@@ -343,6 +373,14 @@ def _remove_orphans(paths: VaultPaths) -> None:
             changed = True
     if changed:
         fs.fsync_dir(paths.storage)
+    if paths.backups.is_dir() and not fs.is_link(paths.backups):
+        removed = False
+        for entry in paths.backups.iterdir():
+            if _TEMP_FILE.fullmatch(entry.name) and entry.is_file() and not fs.is_link(entry):
+                entry.unlink()
+                removed = True
+        if removed:
+            fs.fsync_dir(paths.backups)
 
 
 def finalize_pending_key(paths: VaultPaths) -> None:
@@ -389,6 +427,7 @@ def protect_storage(paths: VaultPaths, *, include_key: bool = False) -> bool:
     silently. Returns whether the key's permissions were tightened.
     """
     fs.ensure_self_ignoring(paths.storage)
+    ignore_legacy_restore_leftovers(paths.root)
     fs.harden_dir(paths.storage)
     for path in (paths.db, paths.lock):
         if path.is_file() and not fs.is_link(path):
@@ -404,6 +443,7 @@ def protect_storage(paths: VaultPaths, *, include_key: bool = False) -> bool:
 def _protect_best_effort(paths: VaultPaths) -> None:
     try:
         fs.ensure_self_ignoring(paths.storage)
+        ignore_legacy_restore_leftovers(paths.root)
     except (AgentVaultError, OSError):
         pass  # A read-only file system must not stop a read; status reports it.
 
@@ -450,21 +490,18 @@ def _statements(ddl: str) -> list[str]:
     return [statement.strip() for statement in ddl.split(";") if statement.strip()]
 
 
-def _memories_ddl(table: str) -> str:
-    return (
-        f"CREATE TABLE {table} (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, "
-        "sort_key TEXT NOT NULL, kind_token TEXT NOT NULL, payload BLOB NOT NULL)"
-    )
-
-
-_TAGS_DDL = (
-    "CREATE TABLE memory_tags (memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE, "
-    "tag_token TEXT NOT NULL, PRIMARY KEY (memory_id, tag_token))"
-)
-_INDEX_DDL = (
-    "CREATE INDEX memories_sort_idx ON memories(sort_key DESC, id DESC)",
-    "CREATE INDEX memories_kind_token_idx ON memories(kind_token)",
-    "CREATE INDEX memory_tags_tag_token_idx ON memory_tags(tag_token)",
+# 1.x tables are renamed to these while their rows are copied into the
+# canonical schema 2.0 tables, then dropped, all in one transaction.
+_LEGACY_STAGING = {
+    "memories": "legacy_memories",
+    "project": "legacy_project",
+    "schema_migrations": "legacy_schema_migrations",
+}
+_LEGACY_DROPPED = ("memory_tags", "metadata")
+_LEGACY_INDEXES = (
+    "memories_created_at_idx",
+    "memories_kind_token_idx",
+    "memory_tags_tag_token_idx",
 )
 
 
@@ -536,9 +573,9 @@ def create_database(path: Path, master: bytes, project: dict[str, str]) -> None:
     fs.harden_file(path)
 
 
-def legacy_rows(connection: sqlite3.Connection) -> sqlite3.Cursor:
+def legacy_rows(connection: sqlite3.Connection, table: str = "memories") -> sqlite3.Cursor:
     return connection.execute(
-        "SELECT id, created_at, payload FROM memories ORDER BY created_at DESC, id DESC"
+        f"SELECT id, created_at, payload FROM {table} ORDER BY created_at DESC, id DESC"
     )
 
 
@@ -571,30 +608,40 @@ def migrate_database(path: Path, master: bytes, *, root_path: str | None = None)
         db.set_rollback_journal(connection)
         fs.durable_step("migrate.journal-mode")
         with db.transaction(connection):
-            connection.execute("DROP TABLE IF EXISTS memory_tags")
-            connection.execute("DROP INDEX IF EXISTS memories_created_at_idx")
-            connection.execute("DROP INDEX IF EXISTS memories_kind_token_idx")
-            connection.execute(_memories_ddl("memories_v2"))
-            for row in legacy_rows(connection):
-                insert_memory(connection, keys, decode_legacy_row(row, master), table="memories_v2")
-            connection.execute("DROP TABLE memories")
-            connection.execute("ALTER TABLE memories_v2 RENAME TO memories")
-            connection.execute(_TAGS_DDL)
-            for statement in _INDEX_DDL:
+            # Every table is created from the canonical schema 2.0 statements,
+            # whatever the 1.x layout looked like, and checked before COMMIT.
+            for index in _LEGACY_INDEXES:
+                connection.execute(f"DROP INDEX IF EXISTS {index}")
+            for table in _LEGACY_DROPPED:
+                connection.execute(f"DROP TABLE IF EXISTS {table}")
+            for table, staged in _LEGACY_STAGING.items():
+                if schema.table_exists(connection, table):
+                    connection.execute(f"ALTER TABLE {table} RENAME TO {staged}")
+            for statement in _statements(schema.CURRENT_DDL):
                 connection.execute(statement)
-            for row in connection.execute("SELECT id, payload FROM memories"):
-                insert_tags(connection, keys, decode_row(row, master=master, keys=keys))
             connection.execute(
-                "CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                "INSERT INTO project (id, project_id, name, root_path, created_at) "
+                "SELECT id, project_id, name, root_path, created_at FROM legacy_project "
+                "WHERE id = 1"
             )
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS schema_migrations ("
-                "version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)"
-            )
+            for row in legacy_rows(connection, "legacy_memories"):
+                memory = decode_legacy_row(row, master)
+                insert_memory(connection, keys, memory)
+                insert_tags(connection, keys, memory)
+            if schema.table_exists(connection, "legacy_schema_migrations"):
+                connection.execute(
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) "
+                    "SELECT CAST(version AS TEXT), CAST(applied_at AS TEXT) "
+                    "FROM legacy_schema_migrations "
+                    "WHERE version IS NOT NULL AND applied_at IS NOT NULL"
+                )
             write_metadata(connection, keys)
             if root_path is not None:
                 connection.execute("UPDATE project SET root_path = ? WHERE id = 1", (root_path,))
-        schema.check_shape(connection, schema.CURRENT_VERSION)
+            for staged in _LEGACY_STAGING.values():
+                connection.execute(f"DROP TABLE IF EXISTS {staged}")
+            schema.check_shape(connection, schema.CURRENT_VERSION)
+            read_project(connection)
     return version
 
 
@@ -645,19 +692,50 @@ def new_project(root: Path, name: str | None) -> dict[str, str]:
     }
 
 
+# Locks held on temporary directories this process is still building, so that
+# `verify --repair` in another process never removes one that is in use.
+_BUILDING: dict[Path, VaultLock] = {}
+
+
 def make_root_temp_dir(root: Path) -> Path:
-    """Create a private, Git-ignored directory next to where the vault will live."""
+    """Create a private, Git-ignored directory next to where the vault will live.
+
+    The directory's lock file is held exclusively until the directory is
+    installed or discarded; that is how cleanup tells a killed build from a
+    slow one.
+    """
     temporary = root / f"{ROOT_TEMP_PREFIX}{uuid.uuid4().hex}"
     fs.make_private_dir(temporary)
     fs.ensure_self_ignoring(temporary)
     fs.write_new_file(temporary / LOCK_FILENAME, b"")
+    lock = VaultLock(temporary, exclusive=True, timeout=0)
+    lock.acquire()
+    _BUILDING[temporary] = lock
     return temporary
+
+
+def _stop_building(temporary: Path) -> None:
+    lock = _BUILDING.pop(temporary, None)
+    if lock is not None:
+        # Refresh the lock file's time first: cleanup re-checks it after taking
+        # the lock, so it cannot mistake this directory for an abandoned one.
+        os.utime(temporary / LOCK_FILENAME)
+        lock.release()
+
+
+def discard_root_temp_dir(temporary: Path) -> None:
+    """Release and delete a temporary directory that was not installed."""
+    _stop_building(temporary)
+    if temporary.exists():
+        fs.remove_tree(temporary)
 
 
 def install_root_temp_dir(temporary: Path, paths: VaultPaths) -> None:
     """Atomically turn a fully prepared temporary directory into the vault."""
     fs.fsync_dir(temporary)
     fs.durable_step("install.staged")
+    # Windows cannot rename a directory while a file in it is open.
+    _stop_building(temporary)
     try:
         os.rename(temporary, paths.storage)
     except OSError as exc:
@@ -672,10 +750,11 @@ def refuse_legacy_leftovers(root: Path) -> None:
     leftovers = legacy_restore_leftovers(root)
     if leftovers:
         names = ", ".join(path.name for path in leftovers)
+        repair = shell_command("agent-vault", "verify", "--repair", str(root))
         raise RecoveryRequiredError(
             f"Agent-Vault found an interrupted restore from Agent-Vault 1.0.0 ({names}). "
-            f"Refusing to create a new vault over it. Run 'agent-vault verify --repair {root}' "
-            "to put the last complete vault back."
+            f"Refusing to create a new vault over it. Run {repair} to put the last complete "
+            "vault back."
         )
 
 
@@ -699,9 +778,9 @@ def initialize(root: Path, name: str | None = None) -> dict[str, str]:
     except (OSError, sqlite3.Error) as exc:
         raise RepositoryError("Unable to initialize Agent-Vault repository") from exc
     finally:
-        if temporary is not None and temporary.exists():
+        if temporary is not None:
             try:
-                fs.remove_tree(temporary)
+                discard_root_temp_dir(temporary)
             except OSError:
                 pass
     return project

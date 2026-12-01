@@ -18,7 +18,7 @@ for `init`, `record`, `forget`, `migrate`, `rotate-key`, `backup` and
 `restore`, and then checking the vault.
 
 For power loss, Agent-Vault flushes each file and directory change to disk
-(`fsync`; `F_FULLFSYNC` on macOS; SQLite with `synchronous = FULL`) before any
+(`fsync`; `F_FULLFSYNC` on macOS; SQLite with `synchronous = EXTRA`, which also syncs the directory after the journal is deleted) before any
 step that depends on it, so the same guarantee holds as long as the storage
 device and file system honor flush requests. The tests simulate killed
 processes, not power cuts. On Windows, directory changes are not flushed
@@ -81,14 +81,18 @@ removes it once it is ten minutes old.
 - rebuilds the kind and tag search index from the encrypted memories;
 - restricts the vault directory, database and key to their owner, and tells
   you if the key had been readable by others (consider `rotate-key` then);
-- removes stale `.agentvault.tmp-*` directories.
+- removes `.agentvault.tmp-*` directories that an interrupted `init` or
+  restore left (only once they are ten minutes old and no running command holds
+  them).
 
 It reports what it did in the `repaired` list, then runs a full `verify`.
 
 It does not invent data. A memory whose ciphertext fails authentication, or
 whose row was changed so that it no longer matches the identifier sealed inside
 its encrypted payload, is reported, not repaired: restore it from a backup, or
-remove it with `agent-vault forget ID`.
+remove it with `agent-vault forget ID`. `forget` works on a vault still in the
+1.0.0 format without upgrading it first, because the upgrade refuses while any
+memory fails to decrypt.
 
 ## Leftovers from Agent-Vault 1.0.0
 
@@ -124,6 +128,12 @@ That verifies the moved-aside vault and renames it back to `.agentvault`. If
 only the staged restore copy verifies, that copy is installed instead. Other
 leftover directories are kept and made Git-ignored; delete them when you no
 longer need them (they contain a key).
+
+**The same directories next to an existing `.agentvault`** (1.0.0 was killed
+after installing the new vault and before deleting the old one). They hold an
+older database and key. Every command makes them Git-ignored, `status` lists
+them, and `verify --repair` moves them into `.agentvault/backups/`, where they
+are kept until you delete them.
 
 1.0.0 also had a defect where `rotate-key` kept the search tokens computed with
 the old key, so `fetch --kind` and `fetch --tag` returned nothing afterwards.

@@ -92,6 +92,34 @@ moves to `2.0`; see "Upgrading" below.
 - Documentation named files and errors that did not exist and omitted
   `--offset`.
 
+### Fixed during the 1.1.0 review
+
+These were found by independent reviews of the new code before release.
+
+- A power loss right after `record` or `forget` reported success could undo the
+  change: the journal's deletion (the commit) is now synced to disk
+  (`synchronous = EXTRA`).
+- `forget` works on a vault still in the 1.0.0 format that holds a memory that
+  no longer decrypts, which used to block every command.
+- Leftovers of a 1.0.0 restore next to an existing vault are made Git-ignored
+  and moved into `backups/` by `verify --repair`.
+- The upgrade from 1.0.0 builds every table from the current definitions and
+  checks the result before it commits; schema 2.0 databases must match those
+  definitions exactly, so a crafted archive cannot bring its own constraints.
+- `verify --repair` no longer removes a temporary vault directory that a slow
+  `init` or restore is still building, and the next write removes what a killed
+  automatic backup left in `backups/` (it holds the key).
+- Ctrl+C while a backup archive is being written is reported as an interrupt;
+  its message no longer claims that nothing changed.
+- Reading works on a read-only file system or a read-only copy of a vault.
+- Error messages escape newlines and tabs, and suggested repair commands quote
+  the path.
+- A `..` after a symlink no longer skips the check of who owns that symlink.
+- Timestamps before year 1000 or at the edges of the supported range no longer
+  break the order of memories or make a vault unreadable.
+- `restore` refuses an archive with more than three members, or a large
+  directory, before parsing it.
+
 ### Added
 
 - `agent-vault forget ID` deletes one memory and its index entries, overwriting
@@ -104,8 +132,9 @@ moves to `2.0`; see "Upgrading" below.
   key, rollback journal.
 - Environment variable `AGENT_VAULT_LOCK_TIMEOUT`; `AGENT_VAULT_DEBUG` for
   tracebacks of unexpected internal errors.
-- Exit code 130 for Ctrl+C. Each change takes effect in one atomic step, so an
-  interrupted command has either completed or changed nothing.
+- Exit code 130 for Ctrl+C. Each change to the vault is atomic, so an interrupted
+  command leaves it consistent, though possibly with only some of the command's
+  steps done (for example an upgrade).
 - `py.typed`; the version is defined once, in `agent_vault.__version__`.
 - Tests that kill a real process at every crash point of every mutating
   command, multiprocess stress tests, Hypothesis property tests, fuzzing of

@@ -965,3 +965,104 @@ def test_shape_check_requires_the_tag_rows_reference_to_their_memory() -> None:
         complete.close()
     finally:
         connection.close()
+
+
+def test_central_directory_check_refuses_malformed_end_records(tmp_path: Path) -> None:
+    import struct
+
+    def archive_with(tail: bytes) -> Path:
+        path = tmp_path / f"a{len(list(tmp_path.iterdir()))}.zip"
+        path.write_bytes(b"x" * 64 + tail)
+        return path
+
+    eocd = struct.Struct("<4s4H2LH")
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        archive_module.check_central_directory(archive_with(b"no end record here"))
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        archive_module.check_central_directory(archive_with(b"PK\x05\x06\x00"))  # cut short
+    zip64 = eocd.pack(b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        archive_module.check_central_directory(archive_with(zip64))  # no locator
+    bad_locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, 10, 1) + zip64
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        archive_module.check_central_directory(archive_with(bad_locator))  # no zip64 record
+    far_locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, 10**9, 1) + zip64
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        archive_module.check_central_directory(archive_with(far_locator))
+    oversized = eocd.pack(b"PK\x05\x06", 0, 0, 3, 3, 100_000, 0, 0)
+    with pytest.raises(LifecycleError, match="unsafe member"):
+        archive_module.check_central_directory(archive_with(oversized))
+    with pytest.raises(LifecycleError, match="could not be read"):
+        archive_module.check_central_directory(tmp_path / "missing.zip")
+
+
+def test_read_only_lock_fallback_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent_vault.locking as locking
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+
+    def denied(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_CREAT:
+            raise OSError(errno.EROFS, "read-only")
+        raise OSError(errno.EIO, "io")
+
+    monkeypatch.setattr(locking.os, "open", denied)
+    with pytest.raises(RepositoryError, match="operation lock"):
+        locking.VaultLock(storage, exclusive=False, timeout=0).acquire()
+
+    def missing(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_CREAT:
+            raise OSError(errno.EACCES, "denied")
+        raise FileNotFoundError(errno.ENOENT, "gone")
+
+    monkeypatch.setattr(locking.os, "open", missing)
+    with pytest.raises(RepositoryError, match="not initialized"):
+        locking.VaultLock(storage, exclusive=False, timeout=0).acquire()
+
+
+def test_legacy_layouts_need_their_keys_and_tag_reference(tmp_path: Path) -> None:
+    from tests.helpers import copy_fixture
+
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    database = root / ".agentvault" / "context.db"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript(
+            """
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE loose_tags (memory_id TEXT NOT NULL, tag_token TEXT NOT NULL,
+                                     PRIMARY KEY (memory_id, tag_token));
+            INSERT INTO loose_tags SELECT * FROM memory_tags;
+            DROP TABLE memory_tags;
+            ALTER TABLE loose_tags RENAME TO memory_tags;
+            """
+        )
+        with pytest.raises(RepositoryError, match="recognized 1.x layout"):
+            schema.check_shape(connection, (1, 1))
+        connection.executescript(
+            """
+            CREATE TABLE loose_project (id INTEGER, project_id TEXT, name TEXT,
+                                        root_path TEXT, created_at TEXT);
+            INSERT INTO loose_project SELECT id, project_id, name, root_path, created_at
+                FROM project;
+            DROP TABLE project;
+            ALTER TABLE loose_project RENAME TO project;
+            """
+        )
+        with pytest.raises(RepositoryError, match="recognized 1.x layout"):
+            schema.check_shape(connection, (1, 1))
+
+
+def test_interrupts_are_not_held_back_off_the_main_thread() -> None:
+    import threading
+
+    entered: list[bool] = []
+
+    def worker() -> None:
+        with archive_module._uninterrupted():
+            entered.append(True)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    assert entered == [True]

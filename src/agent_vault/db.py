@@ -47,7 +47,10 @@ def _configure(connection: sqlite3.Connection, *, read_only: bool) -> None:
         "PRAGMA busy_timeout = 5000",
         "PRAGMA foreign_keys = ON",
         "PRAGMA secure_delete = ON",
-        "PRAGMA synchronous = FULL",
+        # EXTRA, not FULL: with a rollback journal the commit is the journal's
+        # deletion, and only EXTRA syncs the directory after it, so a power loss
+        # right after a command reports success cannot roll the change back.
+        "PRAGMA synchronous = EXTRA",
         "PRAGMA trusted_schema = OFF",
         "PRAGMA cell_size_check = ON",
     ]

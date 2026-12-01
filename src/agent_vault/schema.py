@@ -62,7 +62,6 @@ _CURRENT_TABLES = {
     "memories": set(MEMORIES_COLUMNS),
     "memory_tags": {"memory_id", "tag_token"},
 }
-_CURRENT_INDEXES = {"memories_sort_idx", "memories_kind_token_idx", "memory_tags_tag_token_idx"}
 
 # Tables a 1.x database may contain, and the columns every 1.x vault has.
 _LEGACY_OPTIONAL_TABLES = {"metadata", "schema_migrations", "memory_tags"}
@@ -159,6 +158,20 @@ def _check_constraints(connection: sqlite3.Connection, tables: set[str], message
             raise RepositoryError(message)
 
 
+def _normalized(sql: str) -> str:
+    return " ".join(sql.split())
+
+
+def _canonical_objects() -> set[tuple[str, str, str]]:
+    """``(type, name, statement)`` for every object CURRENT_DDL creates."""
+    objects = set()
+    for statement in (part.strip() for part in CURRENT_DDL.split(";")):
+        if statement:
+            kind = "index" if statement.upper().startswith("CREATE INDEX") else "table"
+            objects.add((kind, statement.split()[2], _normalized(statement)))
+    return objects
+
+
 def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     """Refuse databases whose layout is not one Agent-Vault produced.
 
@@ -173,14 +186,18 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     if others:
         raise RepositoryError("Agent-Vault database contains unexpected triggers or views")
     if version == CURRENT_VERSION:
-        if tables != set(_CURRENT_TABLES) or indexes != _CURRENT_INDEXES:
+        # Schema 2.0 databases are only ever created from CURRENT_DDL (new
+        # vaults and migrations alike), so every statement must match it:
+        # this also rules out CHECK constraints, collations or index changes
+        # that a crafted database could carry.
+        found = {
+            (str(kind), str(name), _normalized(str(sql)))
+            for kind, name, sql in connection.execute(
+                "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
+            ).fetchall()
+        }
+        if found != _canonical_objects() or tables != set(_CURRENT_TABLES):
             raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
-        for table, columns in _CURRENT_TABLES.items():
-            if _columns(connection, table) != columns:
-                raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
-        _check_constraints(
-            connection, tables, "Agent-Vault database layout does not match schema 2.0"
-        )
         return
     unexpected = tables - set(_LEGACY_REQUIRED) - _LEGACY_OPTIONAL_TABLES
     if unexpected or not set(_LEGACY_REQUIRED) <= tables or not indexes <= _LEGACY_INDEXES:

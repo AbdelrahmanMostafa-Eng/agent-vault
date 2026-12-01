@@ -14,14 +14,18 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
+import subprocess
 import sys
 from typing import Any, TextIO
 
 _UNSAFE_IN_JSON = re.compile(
     "[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
 )
+# Messages are one line each: newlines and tabs are escaped too, so a path
+# that contains one cannot start a forged second message.
 _UNSAFE_IN_TEXT = re.compile(
-    "[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
+    "[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]"
 )
 
 
@@ -37,6 +41,13 @@ def _escape_text(match: re.Match[str]) -> str:
 
 def safe_text(text: str) -> str:
     return _UNSAFE_IN_TEXT.sub(_escape_text, text)
+
+
+def shell_command(*arguments: str) -> str:
+    """A command line a person or an agent can paste safely, whatever the paths contain."""
+    if sys.platform == "win32":  # pragma: windows-only
+        return subprocess.list2cmdline(arguments)
+    return shlex.join(arguments)  # pragma: posix-only
 
 
 def _write(stream: TextIO, text: str) -> None:

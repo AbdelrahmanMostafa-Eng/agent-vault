@@ -185,3 +185,69 @@ def test_restore_that_fails_verification_leaves_the_vault_untouched(tmp_path: Pa
     assert not (target / ".agentvault" / "backups").exists() or not list(
         (target / ".agentvault" / "backups").iterdir()
     )
+
+
+def test_an_archive_with_an_extra_table_constraint_is_refused(tmp_path: Path) -> None:
+    """Restore installs only databases whose every table is the one Agent-Vault creates."""
+    source = tmp_path / "source"
+    source.mkdir()
+    assert run_cli("init", str(source)).returncode == 0
+    assert run_cli("record", "one", "--path", str(source)).returncode == 0
+    archive = tmp_path / "archive.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+
+    def add_check(connection: sqlite3.Connection) -> None:
+        connection.executescript(
+            """
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE memories_checked (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                sort_key TEXT NOT NULL,
+                kind_token TEXT NOT NULL,
+                payload BLOB NOT NULL CHECK (length(payload) < 1000)
+            );
+            INSERT INTO memories_checked SELECT * FROM memories;
+            DROP TABLE memories;
+            ALTER TABLE memories_checked RENAME TO memories;
+            CREATE INDEX memories_sort_idx ON memories(sort_key DESC, id DESC);
+            CREATE INDEX memories_kind_token_idx ON memories(kind_token);
+            """
+        )
+
+    _rewrite_archive(archive, add_check)
+    target = tmp_path / "target"
+
+    result = run_cli("restore", str(archive), "--path", str(target))
+
+    assert result.returncode == 1
+    assert "layout does not match schema 2.0" in result.stderr
+    assert not (target / ".agentvault").exists()
+
+
+def test_repair_never_removes_a_vault_that_is_still_being_built(tmp_path: Path) -> None:
+    """A slow restore or init holds its directory's lock; age alone is not abandonment."""
+    import os
+    import time
+
+    from agent_vault.vault import discard_root_temp_dir, make_root_temp_dir
+
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    long_ago = time.time() - 3600
+    building = make_root_temp_dir(root)
+    abandoned = root / ".agentvault.tmp-0123456789abcdef0123456789abcdef"
+    abandoned.mkdir(mode=0o700)
+    try:
+        for path in (building, building / ".operation.lock", abandoned):
+            os.utime(path, (long_ago, long_ago))
+
+        repaired = run_cli("verify", "--repair", str(root))
+
+        assert repaired.returncode == 0, repaired.stderr
+        assert building.exists(), "a directory still being built was removed"
+        assert not abandoned.exists()
+    finally:
+        discard_root_temp_dir(building)
+    assert not building.exists()

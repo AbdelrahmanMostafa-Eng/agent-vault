@@ -198,7 +198,21 @@ def canonical_sort_key(value: str) -> str:
     incorrectly. Schema 2.0 orders by this key instead.
     """
     validate_timestamp(value, "memory created_at")
-    return parse_timestamp(value).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    parsed = parse_timestamp(value)
+    try:
+        moment = parsed.astimezone(timezone.utc)
+    except OverflowError:
+        # Within a day of year 1 or year 9999, the UTC equivalent is outside
+        # what datetime can hold; such a value sorts at that end of the range.
+        moment = (datetime.max if parsed.year == datetime.max.year else datetime.min).replace(
+            tzinfo=timezone.utc
+        )
+    # Formatted by hand: strftime("%Y") does not zero-pad years before 1000 on
+    # every platform, and the key must have one width to sort as text.
+    return (
+        f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T{moment.hour:02d}:"
+        f"{moment.minute:02d}:{moment.second:02d}.{moment.microsecond:06d}Z"
+    )
 
 
 def validate_memory(memory: Memory, *, stored: bool = False) -> Memory:
@@ -281,10 +295,19 @@ def trusted_link(path: Path) -> bool:
 
 
 def _reject_untrusted_ancestors(candidate: Path, message: str) -> None:
-    absolute = Path(os.path.abspath(candidate))
-    for ancestor in absolute.parents:
+    """Check every directory the path passes through, as the system will walk it.
+
+    ``..`` is not collapsed first: ``link/../x`` passes through ``link`` (and
+    then its target's parent), so ``link`` must be checked too.
+    """
+    absolute = candidate if candidate.is_absolute() else Path.cwd() / candidate
+    parts = absolute.parts
+    for end in range(1, len(parts)):
+        prefix = Path(*parts[:end])
+        if prefix.name in ("", ".."):
+            continue
         try:
-            if is_link(ancestor) and not trusted_link(ancestor):
+            if is_link(prefix) and not trusted_link(prefix):
                 raise ValidationError(message)
         except OSError as exc:
             raise ValidationError(message) from exc

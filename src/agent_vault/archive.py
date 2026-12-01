@@ -25,12 +25,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import sqlite3
 import stat
+import struct
+import threading
 import time
 import zipfile
 import zlib
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,6 +105,55 @@ def check_member(name: str, file_size: int, compress_size: int, compress_type: i
         raise LifecycleError("Backup archive contains an unsafe member")
     if file_size > compress_size * MAX_COMPRESSION_RATIO:
         raise CompressionRatioError("Backup archive contains an unsafe member (compression ratio)")
+
+
+# The central directory of three members with ZIP64 fields is a few hundred
+# bytes; anything much larger is refused before zipfile parses it.
+MAX_CENTRAL_DIRECTORY_BYTES = 4096
+_EOCD = struct.Struct("<4s4H2LH")
+_ZIP64_LOCATOR = struct.Struct("<4sLQL")
+_ZIP64_EOCD = struct.Struct("<4sQ2H2L4Q")
+
+
+def check_central_directory(path: Path) -> None:
+    """Read only the archive's end record and refuse anything but three small members.
+
+    ``zipfile`` builds every central directory entry in memory when it opens
+    an archive, so an archive with a huge directory would cost memory in
+    proportion to its entry count before the member check could refuse it.
+    """
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            tail_length = min(size, _EOCD.size + 0xFFFF)
+            handle.seek(size - tail_length)
+            tail = handle.read(tail_length)
+            position = tail.rfind(b"PK\x05\x06")
+            if position < 0 or position + _EOCD.size > len(tail):
+                raise LifecycleError("Backup archive is invalid or damaged")
+            fields = _EOCD.unpack_from(tail, position)
+            entries, directory_bytes = fields[4], fields[5]
+            if entries == 0xFFFF or directory_bytes == 0xFFFFFFFF or fields[6] == 0xFFFFFFFF:
+                locator_at = position - _ZIP64_LOCATOR.size
+                if locator_at < 0:
+                    raise LifecycleError("Backup archive is invalid or damaged")
+                locator = _ZIP64_LOCATOR.unpack_from(tail, locator_at)
+                if locator[0] != b"PK\x06\x07" or locator[2] + _ZIP64_EOCD.size > size:
+                    raise LifecycleError("Backup archive is invalid or damaged")
+                handle.seek(locator[2])
+                record = _ZIP64_EOCD.unpack(handle.read(_ZIP64_EOCD.size))
+                if record[0] != b"PK\x06\x06":
+                    raise LifecycleError("Backup archive is invalid or damaged")
+                entries, directory_bytes = record[7], record[8]
+    except OSError as exc:
+        raise LifecycleError("Backup archive could not be read") from exc
+    except struct.error as exc:
+        raise LifecycleError("Backup archive is invalid or damaged") from exc
+    if entries != len(MEMBERS):
+        raise LifecycleError("Backup archive contains unexpected, duplicate, or missing files")
+    if directory_bytes > MAX_CENTRAL_DIRECTORY_BYTES:
+        raise LifecycleError("Backup archive contains an unsafe member")
 
 
 def inspect_archive(bundle: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
@@ -284,29 +337,66 @@ def _member_info(name: str, compress_type: int) -> zipfile.ZipInfo:
     return info
 
 
+@contextmanager
+def _uninterrupted() -> Iterator[None]:
+    """Hold back Ctrl+C for a few statements that must not be split; deliver it afterwards.
+
+    Opening or closing a ZIP member is not atomic in ``zipfile``: interrupted
+    between the two halves, the archive object can no longer be closed, and
+    the interrupt turns into an unrelated error and tracebacks. Only those
+    short calls are protected; copying data stays interruptible.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    received: list[int] = []
+    previous = signal.signal(signal.SIGINT, lambda signum, frame: received.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if received and callable(previous):
+            previous(signal.SIGINT, None)
+
+
 def _write_zip(
     path: Path, snapshot: Path, master: bytes, manifest: dict[str, Any], db_compression: int
 ) -> None:
     fd = fs.create_private_fd(path)
     with os.fdopen(fd, "wb") as handle:
-        with zipfile.ZipFile(handle, "w", allowZip64=True) as bundle:
+        bundle: zipfile.ZipFile | None = None
+        try:
+            with _uninterrupted():
+                bundle = zipfile.ZipFile(handle, "w", allowZip64=True)
             manifest_bytes = json.dumps(manifest, sort_keys=True).encode("utf-8")
-            bundle.writestr(_member_info(MANIFEST_NAME, zipfile.ZIP_DEFLATED), manifest_bytes)
-            with (
-                snapshot.open("rb") as source,
-                bundle.open(
-                    _member_info(DATABASE_FILENAME, db_compression), "w", force_zip64=True
-                ) as target,
-            ):
-                while chunk := source.read(CHUNK_BYTES):
-                    target.write(chunk)
-            bundle.writestr(_member_info(KEY_FILENAME, zipfile.ZIP_DEFLATED), master)
+            with _uninterrupted():
+                bundle.writestr(_member_info(MANIFEST_NAME, zipfile.ZIP_DEFLATED), manifest_bytes)
+            target = None
+            try:
+                with _uninterrupted():
+                    target = bundle.open(
+                        _member_info(DATABASE_FILENAME, db_compression), "w", force_zip64=True
+                    )
+                with snapshot.open("rb") as source:
+                    while chunk := source.read(CHUNK_BYTES):
+                        target.write(chunk)
+            finally:
+                if target is not None:
+                    with _uninterrupted():
+                        target.close()
+            with _uninterrupted():
+                bundle.writestr(_member_info(KEY_FILENAME, zipfile.ZIP_DEFLATED), master)
+        finally:
+            if bundle is not None:
+                with _uninterrupted():
+                    bundle.close()
         handle.flush()
         fs.fsync_fd(handle.fileno())
 
 
 def verify_archive(path: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     """Re-read an archive exactly as ``restore`` would, without extracting it."""
+    check_central_directory(path)
     try:
         with zipfile.ZipFile(path) as bundle:
             infos = inspect_archive(bundle)

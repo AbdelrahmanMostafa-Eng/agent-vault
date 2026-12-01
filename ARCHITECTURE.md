@@ -40,9 +40,12 @@ version 1.1.0.
 ```
 
 Directories are owner-only (POSIX `0700`, files `0600`; on Windows a protected
-DACL granting full control to `OWNER RIGHTS` only). Files are created
-exclusively and owner-only from the start (POSIX: `O_EXCL` with mode `0600`;
-Windows: `CreateFileW`/`CreateDirectoryW` with the protected DACL, not shared); key files are
+DACL granting full control to `OWNER RIGHTS` only). Files Agent-Vault writes
+itself (keys, archives, extracted members) are created exclusively and
+owner-only from the start (POSIX: `O_EXCL` with mode `0600`; Windows:
+`CreateFileW`/`CreateDirectoryW` with the protected DACL, not shared). Files
+SQLite creates (the database, its journal, snapshots) and copied files are
+created inside owner-only directories and restricted afterwards. Key files are
 read through the open descriptor so they cannot be swapped between the check
 and the read. Links (symlinks, Windows junctions) are refused for every vault
 path.
@@ -60,7 +63,7 @@ path.
 `payload` is the whole memory as canonical JSON, encrypted with Fernet. Kind and
 tag tokens are `HMAC-SHA-256(index_key, domain || 0x00 || NFC(value))` with
 domain `kind` or `tag`. Every connection sets `foreign_keys`, `secure_delete`,
-`synchronous = FULL`, `trusted_schema = OFF` and `cell_size_check`
+`synchronous = EXTRA` (the directory is synced after the journal is deleted, which is the commit), `trusted_schema = OFF` and `cell_size_check`
 (`fullfsync` on macOS). Readers' connections are `query_only`.
 
 ### Keys

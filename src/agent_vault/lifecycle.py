@@ -24,6 +24,7 @@ from .archive import (
     FREE_SPACE_MARGIN,
     MANIFEST_NAME,
     build_manifest,
+    check_central_directory,
     inspect_archive,
     parse_manifest,
     snapshot_database,
@@ -36,7 +37,8 @@ from .crypto import derive_keys, generate_key, index_token, load_key, search_tok
 from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
 from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
 from .legacy import recover_restore
-from .locking import VaultLock
+from .locking import LOCK_FILENAME, VaultLock
+from .output import shell_command
 from .validation import (
     canonical_sort_key,
     normalize_root,
@@ -56,6 +58,8 @@ from .vault import (
     automatic_backups,
     count_memories,
     decode_row,
+    discard_root_temp_dir,
+    display_id,
     encode_payload,
     finalize_pending_key,
     insert_tags,
@@ -65,6 +69,7 @@ from .vault import (
     make_root_temp_dir,
     migrate_database,
     migrate_locked,
+    move_aside_legacy_restore_leftovers,
     move_aside_legacy_rotations,
     open_vault,
     protect_storage,
@@ -146,7 +151,9 @@ def check_contents(session: Session) -> tuple[int, list[str]]:
         except RepositoryError as exc:
             if "does not match the identifier" in str(exc):
                 raise LifecycleError(str(exc)) from exc
-            raise LifecycleError(f"Memory {row['id']} failed integrity verification") from exc
+            raise LifecycleError(
+                f"Memory {display_id(row['id'])} failed integrity verification"
+            ) from exc
         if memory.created_at != row["created_at"]:
             raise LifecycleError(f"Memory {memory.id} timestamp is inconsistent")
         validate_timestamp(row["created_at"], "memory row created_at")
@@ -199,7 +206,7 @@ def status(root: Path) -> dict[str, Any]:
         "incomplete_initializations": [path.name for path in root_temp_dirs(paths.root)],
     }
     if result["interrupted_restore"]:
-        result["repair"] = f"agent-vault verify --repair {paths.root}"
+        result["repair"] = shell_command("agent-vault", "verify", "--repair", str(paths.root))
     if not paths.storage.exists() and not fs.is_link(paths.storage):
         return result
     if fs.is_link(paths.storage) or not paths.storage.is_dir():
@@ -301,16 +308,36 @@ def _remove_stale_root_temporaries(root: Path) -> list[str]:
     untouched for ten minutes are removed, so a running init is not disturbed.
     """
     removed = []
-    now = time.time()
     for directory in root_temp_dirs(root):
         try:
-            if fs.is_link(directory) or now - directory.lstat().st_mtime < _STALE_AFTER_SECONDS:
+            if fs.is_link(directory) or not _stale(directory):
                 continue
-            fs.remove_tree(directory)
-            removed.append(directory.name)
+            abandoned = True
+            if (directory / LOCK_FILENAME).exists():
+                # A build in progress holds this lock (see make_root_temp_dir) and
+                # refreshes the file's time before letting go of it.
+                lock = VaultLock(directory, exclusive=True, timeout=0)
+                try:
+                    lock.acquire()
+                except AgentVaultError:
+                    continue
+                try:
+                    abandoned = _stale(directory)
+                finally:
+                    lock.release()
+            if abandoned:
+                fs.remove_tree(directory)
+                removed.append(directory.name)
         except OSError:
             continue
     return removed
+
+
+def _stale(directory: Path) -> bool:
+    """Untouched for ten minutes: judged by the lock file if there is one, else the directory."""
+    marker = directory / LOCK_FILENAME
+    target = marker if marker.exists() else directory
+    return time.time() - target.lstat().st_mtime >= _STALE_AFTER_SECONDS
 
 
 def _repair(root: Path) -> dict[str, Any]:
@@ -345,6 +372,12 @@ def _repair(root: Path) -> dict[str, Any]:
         recover(paths)
         if had_rotation:
             actions.append("resolved an interrupted 1.0.0 key rotation")
+        moved = move_aside_legacy_restore_leftovers(paths)
+        if moved is not None:
+            actions.append(
+                "moved what an interrupted 1.0.0 restore left next to this vault (an older "
+                f"database and key) into {moved}"
+            )
         migration = migrate_locked(paths)
         if migration["status"] == "migrated":
             actions.append(
@@ -487,6 +520,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
 
 def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
     """Extract, check and verify an archive into ``staging``; migrate it to schema 2.0."""
+    check_central_directory(source)
     try:
         with zipfile.ZipFile(source) as bundle:
             infos = inspect_archive(bundle)
@@ -510,7 +544,9 @@ def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
     try:
         summary = summarize_database(staging / DATABASE_FILENAME, master)
     except RepositoryError as exc:
-        raise LifecycleError("Database or encrypted payload failed integrity verification") from exc
+        raise LifecycleError(
+            f"Database or encrypted payload failed integrity verification: {exc}"
+        ) from exc
     expected = (manifest["project_id"], manifest["schema_version"], manifest["memory_count"])
     if (summary.project_id, summary.schema_version, summary.memory_count) != expected or (
         manifest.get("key_id") not in (None, summary.key_id)
@@ -634,8 +670,8 @@ def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
         install_root_temp_dir(temporary, paths)
         temporary = None
     finally:
-        if temporary is not None and temporary.exists():
-            fs.remove_tree(temporary)
+        if temporary is not None:
+            discard_root_temp_dir(temporary)
     return manifest
 
 
@@ -764,9 +800,13 @@ def rotate_key(root: Path) -> dict[str, Any]:
 
 
 def forget(root: Path, memory_id: str) -> dict[str, Any]:
-    """Delete one memory and its index rows, overwriting the freed database space."""
+    """Delete one memory and its index rows, overwriting the freed database space.
+
+    A 1.0.0 vault is not upgraded first: the upgrade refuses while any memory
+    fails to decrypt, and removing such a memory is what ``forget`` is for.
+    """
     memory_id = validate_memory_id(memory_id)
-    with open_vault(root, write=True) as session:
+    with open_vault(root, write=True, migrate=False) as session:
         connection = session.connection
         if (
             connection.execute("SELECT 1 FROM memories WHERE id = ?", (memory_id,)).fetchone()
@@ -774,7 +814,8 @@ def forget(root: Path, memory_id: str) -> dict[str, Any]:
         ):
             raise LifecycleError(f"No memory with id {memory_id} exists in this vault")
         with db.transaction(connection):
-            connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+            if schema.table_exists(connection, "memory_tags"):
+                connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
             connection.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         fs.durable_step("forget.committed")
         remaining = count_memories(session)

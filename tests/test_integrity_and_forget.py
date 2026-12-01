@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import copy_fixture, memories_of, run_cli
+from tests.helpers import copy_fixture, fixture_info, memories_of, run_cli
 
 
 def _payloads(database: Path) -> dict[str, bytes]:
@@ -139,6 +139,9 @@ def test_forget_works_on_a_corrupted_memory(vault: Path) -> None:
 
 def test_forget_lists_automatic_backups_that_still_hold_the_memory(tmp_path: Path) -> None:
     root = copy_fixture("schema-1.1", tmp_path / "project")
+    # The upgrade writes the automatic pre-migration backup; forget itself no
+    # longer upgrades a 1.0.0 vault (see the damaged-memory test below).
+    assert run_cli("migrate", str(root)).returncode == 0
     result = run_cli("forget", "fixture-0003", "--path", str(root))
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
@@ -213,3 +216,33 @@ def test_a_table_without_its_key_constraints_is_refused(tmp_path: Path, table: s
     assert verified.returncode == 1, verified.stdout
     assert "layout" in verified.stderr
     assert fetched.returncode == 1
+
+
+@pytest.mark.parametrize("case", ["schema-1.0", "schema-1.1"])
+def test_forget_removes_a_damaged_memory_from_a_1_0_0_vault(tmp_path: Path, case: str) -> None:
+    """The documented remedy must work before the vault can be upgraded.
+
+    Every write upgrades a 1.0.0 vault first, and the upgrade refuses while any
+    memory fails to decrypt; forget must not depend on it.
+    """
+    root = copy_fixture(case, tmp_path / "project")
+    database = root / ".agentvault" / "context.db"
+    with closing(sqlite3.connect(database)) as connection, connection:
+        payload = connection.execute(
+            "SELECT payload FROM memories WHERE id = 'fixture-0001'"
+        ).fetchone()[0]
+        damaged = bytearray(payload.encode() if isinstance(payload, str) else payload)
+        damaged[40] = ord("A") if damaged[40] != ord("A") else ord("B")
+        value = bytes(damaged).decode() if isinstance(payload, str) else bytes(damaged)
+        connection.execute("UPDATE memories SET payload = ? WHERE id = 'fixture-0001'", (value,))
+    assert run_cli("fetch", str(root)).returncode == 1
+
+    forgotten = run_cli("forget", "fixture-0001", "--path", str(root))
+
+    assert forgotten.returncode == 0, forgotten.stderr
+    info = fixture_info(case)
+    expected = {m["id"] for m in info.get("fetch", info)["memories"]} - {"fixture-0001"}
+    assert json.loads(forgotten.stdout)["memory_count"] == len(expected)
+    assert {memory["id"] for memory in memories_of(run_cli("fetch", str(root)))} == expected
+    assert run_cli("record", "after forget", "--path", str(root)).returncode == 0
+    assert run_cli("verify", str(root)).returncode == 0

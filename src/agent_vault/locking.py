@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import errno
 import math
 import os
 import sys
@@ -37,6 +38,7 @@ _OPEN_FLAGS = (
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
+_READ_FLAGS = (_OPEN_FLAGS & ~(os.O_RDWR | os.O_CREAT)) | os.O_RDONLY
 
 
 def lock_timeout() -> float:
@@ -162,7 +164,21 @@ class VaultLock:
         except FileNotFoundError as exc:
             raise RepositoryError("Agent-Vault repository is not initialized") from exc
         except OSError as exc:
-            raise storage_error("Unable to acquire the Agent-Vault operation lock", exc) from exc
+            # A shared lock needs only read access to an existing lock file, so
+            # reading still works on a read-only file system or copy, where no
+            # writer can run anyway.
+            if self.exclusive or exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise storage_error(
+                    "Unable to acquire the Agent-Vault operation lock", exc
+                ) from exc
+            try:
+                fd = os.open(self.path, _READ_FLAGS)
+            except FileNotFoundError as missing:
+                raise RepositoryError("Agent-Vault repository is not initialized") from missing
+            except OSError as retry:
+                raise storage_error(
+                    "Unable to acquire the Agent-Vault operation lock", retry
+                ) from retry
         return fd
 
     def _is_current(self, fd: int) -> bool:

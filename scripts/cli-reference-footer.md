@@ -5,7 +5,7 @@
 | `0` | Success. Standard output holds exactly one JSON document. |
 | `1` | Operational failure (missing or damaged vault, busy lock, refused path). One `agent-vault: error: ...` line on standard error. |
 | `2` | Malformed usage (unknown option, missing argument, invalid number). |
-| `130` | Interrupted with Ctrl+C. Every change is one atomic step, so the command either completed or changed nothing; `status` shows which. |
+| `130` | Interrupted with Ctrl+C. Each change to the vault is atomic, so the vault is consistent, but the command may have finished only some of its steps (for example an upgrade or a backup); `status` and `fetch` show the result. |
 
 Errors never print a traceback, a key, plaintext memory content or ciphertext.
 Warnings (for example vault files tracked by Git) go to standard error as

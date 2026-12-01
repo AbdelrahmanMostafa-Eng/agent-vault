@@ -205,3 +205,40 @@ def test_a_git_program_planted_in_the_project_is_never_run(tmp_path: Path) -> No
         )
         assert result.returncode == 0, (args, result.stderr)
     assert not marker.exists()
+
+
+@pytest.mark.skipif(git is None, reason="git is not installed")
+def test_1_0_0_restore_leftovers_next_to_a_vault_are_ignored_then_moved(tmp_path: Path) -> None:
+    """A 1.0.0 restore killed after installing the new vault leaves the old one beside it.
+
+    That copy holds a key. It must never be picked up by `git add`, and
+    `verify --repair` moves it inside the vault instead of leaving it there.
+    """
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    assert run_cli("init", str(root)).returncode == 0
+    previous = root / ".agentvault.previous-1a2b3c"
+    previous.mkdir(mode=0o700)
+    for name in ("context.db", "context.key"):
+        shutil.copyfile(root / ".agentvault" / name, previous / name)
+
+    assert run_cli("status", str(root)).returncode == 0
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    staged = subprocess.run(
+        ["git", "-C", str(root), "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".agentvault" not in staged
+
+    repaired = run_cli("verify", "--repair", str(root))
+    assert repaired.returncode == 0, repaired.stderr
+    assert any("1.0.0 restore" in action for action in json.loads(repaired.stdout)["repaired"])
+    assert not previous.exists()
+    moved = list(
+        (root / ".agentvault" / "backups").glob("1.0.0-restore-*/.agentvault.previous-1a2b3c")
+    )
+    assert len(moved) == 1 and (moved[0] / "context.key").is_file()
+    assert json.loads(run_cli("status", str(root)).stdout)["interrupted_restore"] == []

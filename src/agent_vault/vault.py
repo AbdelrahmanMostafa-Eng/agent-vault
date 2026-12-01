@@ -31,6 +31,8 @@ import json
 import os
 import re
 import sqlite3
+import sys
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -198,11 +200,18 @@ def root_temp_dirs(root: Path) -> list[Path]:
 
 
 def automatic_backups(paths: VaultPaths) -> list[Path]:
-    """Finished automatic backups (hidden temporary files of an unfinished one excluded)."""
+    """Everything Agent-Vault saved in ``backups/``: archives and copied directories.
+
+    Each holds a key and a database (a directory when the replaced vault could
+    not be verified, or for moved 1.0.0 leftovers). Hidden temporary files of
+    an unfinished backup are excluded; the next writer removes them.
+    """
     if not paths.backups.is_dir():
         return []
     return sorted(
-        path for path in paths.backups.iterdir() if path.is_file() and not path.name.startswith(".")
+        path
+        for path in paths.backups.iterdir()
+        if not path.name.startswith(".") and not fs.is_link(path)
     )
 
 
@@ -281,7 +290,7 @@ def validate_project_row(row: object) -> dict[str, str]:
         raise RepositoryError("Project metadata is missing required fields") from exc
     try:
         stored_project_name(project["name"])
-        validate_timestamp(project["created_at"], "project created_at")
+        validate_timestamp(project["created_at"], "project created_at", stored=True)
     except ValidationError as exc:
         raise RepositoryError("Project metadata is invalid") from exc
     if not isinstance(project["project_id"], str) or not project["project_id"].strip():
@@ -376,9 +385,13 @@ def _remove_orphans(paths: VaultPaths) -> None:
     if paths.backups.is_dir() and not fs.is_link(paths.backups):
         removed = False
         for entry in paths.backups.iterdir():
-            if _TEMP_FILE.fullmatch(entry.name) and entry.is_file() and not fs.is_link(entry):
+            if not _TEMP_FILE.fullmatch(entry.name) or fs.is_link(entry):
+                continue
+            if entry.is_dir():
+                fs.remove_tree(entry)
+            else:
                 entry.unlink()
-                removed = True
+            removed = True
         if removed:
             fs.fsync_dir(paths.backups)
 
@@ -737,13 +750,31 @@ def install_root_temp_dir(temporary: Path, paths: VaultPaths) -> None:
     # Windows cannot rename a directory while a file in it is open.
     _stop_building(temporary)
     try:
-        os.rename(temporary, paths.storage)
+        _rename_directory(temporary, paths.storage)
     except OSError as exc:
         if paths.storage.exists():
             raise RepositoryError(f"Agent-Vault is already initialized at {paths.storage}") from exc
         raise
     fs.fsync_dir(paths.root)
     fs.durable_step("install.renamed")
+
+
+def _rename_directory(source: Path, destination: Path) -> None:
+    """Rename; on Windows, retry briefly while another process has a file in it open.
+
+    A concurrent `verify --repair` may hold the lock file open for a moment to
+    check whether the directory is abandoned, and Windows refuses to rename a
+    directory that holds an open file.
+    """
+    attempts = 20 if sys.platform == "win32" else 1
+    for attempt in range(attempts):
+        try:
+            os.rename(source, destination)
+            return
+        except PermissionError:
+            if attempt == attempts - 1 or destination.exists():
+                raise
+            time.sleep(0.05)  # pragma: windows-only
 
 
 def refuse_legacy_leftovers(root: Path) -> None:

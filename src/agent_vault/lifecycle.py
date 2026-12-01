@@ -110,9 +110,9 @@ def _git_warnings(root: Path) -> tuple[list[str], list[str]]:
     return tracked, warnings
 
 
-def check_session(session: Session) -> dict[str, Any]:
+def check_session(session: Session, *, strict_index: bool = True) -> dict[str, Any]:
     """Verify everything a session can see; raise on the first fatal problem."""
-    count, warnings = check_contents(session)
+    count, warnings = check_contents(session, strict_index=strict_index)
     return {
         "status": "ok",
         "schema_version": schema.format_version(session.version),
@@ -125,12 +125,17 @@ def check_session(session: Session) -> dict[str, Any]:
     }
 
 
-def check_contents(session: Session) -> tuple[int, list[str]]:
-    """Check the database, every memory and the index; return the count and warnings."""
+def check_contents(session: Session, *, strict_index: bool = True) -> tuple[int, list[str]]:
+    """Check the database, every memory and the index; return the count and warnings.
+
+    ``strict_index=False`` turns index problems of a 1.0.0-format vault into a
+    warning: 1.1 does not use that index (it filters such vaults by decrypting),
+    and the repair upgrades the vault, which a backup should not require.
+    """
     connection = session.connection
     if db.integrity_problems(connection):
         raise LifecycleError("Agent-Vault database integrity check failed")
-    validate_timestamp(session.project["created_at"], "project created_at")
+    validate_timestamp(session.project["created_at"], "project created_at", stored=True)
     columns = "id, created_at, payload" + ("" if session.legacy else ", sort_key, kind_token")
     has_legacy_index = session.legacy and schema.table_exists(connection, "memory_tags")
     if has_legacy_index:
@@ -156,7 +161,7 @@ def check_contents(session: Session) -> tuple[int, list[str]]:
             ) from exc
         if memory.created_at != row["created_at"]:
             raise LifecycleError(f"Memory {memory.id} timestamp is inconsistent")
-        validate_timestamp(row["created_at"], "memory row created_at")
+        validate_timestamp(row["created_at"], "memory row created_at", stored=True)
         if session.keys is not None:
             keys = session.keys
             expected_kind = index_token(keys.index_key, "kind", memory.kind)
@@ -178,12 +183,15 @@ def check_contents(session: Session) -> tuple[int, list[str]]:
         count += 1
     if any(tags.values()):
         index_problems += len(tags)
+    warnings = []
     if index_problems:
-        raise LifecycleError(
+        message = (
             f"The search index does not match the encrypted memories ({index_problems} "
             "problem(s)); run 'agent-vault verify --repair' to rebuild it from the payloads"
         )
-    warnings = []
+        if strict_index or not session.legacy:
+            raise LifecycleError(message)
+        warnings.append(message)
     if invalid_text:
         warnings.append(
             f"{len(invalid_text)} memory(ies) recorded by an older version contain characters "
@@ -485,7 +493,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         raise LifecycleError("Unable to create the backup destination directory") from exc
     with open_vault(paths, write=False) as session:
         _remove_stale_backup_temporaries(destination)
-        check_session(session)
+        checked = check_session(session, strict_index=False)
         scratch = destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
         fs.make_private_dir(scratch)
         try:
@@ -505,7 +513,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         "memory_count": manifest["memory_count"],
         "project_id": manifest["project_id"],
         "format_version": manifest["version"],
-        "warnings": [],
+        "warnings": list(checked["warnings"]),
     }
     if exposed_to_git(destination):
         result["warnings"].append(
@@ -520,18 +528,21 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
 
 def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
     """Extract, check and verify an archive into ``staging``; migrate it to schema 2.0."""
-    check_central_directory(source)
     try:
-        with zipfile.ZipFile(source) as bundle:
-            infos = inspect_archive(bundle)
-            declared = sum(info.file_size for info in infos.values())
-            if fs.free_bytes(staging) < declared + FREE_SPACE_MARGIN:
-                raise LifecycleError("Not enough free space to restore this backup")
-            manifest = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
-            db_digest, _ = stream_member(
-                bundle, infos[DATABASE_FILENAME], staging / DATABASE_FILENAME
-            )
-            key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], staging / KEY_FILENAME)
+        # One open file serves the directory check and zipfile, so the archive
+        # cannot be replaced in between.
+        with source.open("rb") as raw:
+            check_central_directory(raw)
+            with zipfile.ZipFile(raw) as bundle:
+                infos = inspect_archive(bundle)
+                declared = sum(info.file_size for info in infos.values())
+                if fs.free_bytes(staging) < declared + FREE_SPACE_MARGIN:
+                    raise LifecycleError("Not enough free space to restore this backup")
+                manifest = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
+                db_digest, _ = stream_member(
+                    bundle, infos[DATABASE_FILENAME], staging / DATABASE_FILENAME
+                )
+                key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], staging / KEY_FILENAME)
     except AgentVaultError:
         raise
     except ARCHIVE_ERRORS as exc:
@@ -723,10 +734,10 @@ def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, 
         manifest, preserved, leftovers = _restore_over(paths, source)
     else:
         manifest = _restore_new(paths, source)
-    with open_vault(paths, write=False) as session:
-        verified = check_session(session)
-    if verified["memory_count"] != manifest["memory_count"]:
-        raise LifecycleError("Restored memory count does not match backup manifest")
+    # Every check ran on the staged copy before the switch (_verify_staged).
+    # Re-checking afterwards would only race with agents that write to the
+    # restored vault, and a failure then would hide where the replaced vault
+    # was saved.
     result: dict[str, Any] = {
         "status": "restored",
         "archive": str(source),

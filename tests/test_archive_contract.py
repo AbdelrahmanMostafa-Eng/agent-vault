@@ -209,3 +209,34 @@ def test_restore_refuses_a_large_directory_before_parsing_it(
     with pytest.raises(LifecycleError, match="unexpected, duplicate, or missing files"):
         restore(tmp_path / "target", archive)
     assert not (tmp_path / "target" / ".agentvault").exists()
+
+
+def test_a_zip64_record_cannot_hide_a_large_directory_behind_a_small_classic_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """zipfile uses a ZIP64 end record whenever its locator is present, whatever the
+    classic record says; the check must read the same record."""
+    import struct
+
+    import agent_vault.lifecycle as lifecycle_module
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import restore
+
+    body = b"\0" * 4096
+    zip64_at = len(body)
+    zip64 = struct.pack(
+        "<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 3_000_000, 3_000_000, 200_000_000, 0
+    )
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, zip64_at, 1)
+    classic = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 3, 3, 200, 0, 0)
+    archive = tmp_path / "crafted.zip"
+    archive.write_bytes(body + zip64 + locator + classic)
+
+    class NeverParsed:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("the whole central directory was parsed")
+
+    monkeypatch.setattr(lifecycle_module.zipfile, "ZipFile", NeverParsed)
+    with pytest.raises(LifecycleError):
+        restore(tmp_path / "target", archive)
+    assert not (tmp_path / "target" / ".agentvault").exists()

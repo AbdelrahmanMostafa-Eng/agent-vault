@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -114,6 +115,9 @@ def test_symlinked_parent_owned_by_another_user_is_refused(
         validate_archive_path(alias / "backup.zip")
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows removes '..' from a path before it follows any link"
+)
 def test_dot_dot_after_a_link_does_not_skip_the_owner_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -237,3 +241,46 @@ def test_sort_keys_have_one_width_across_the_whole_range(value: str, expected: s
     assert sorted(
         [canonical_sort_key(value), canonical_sort_key("2000-01-01T00:00:00Z")]
     ) == sorted([expected, "2000-01-01T00:00:00.000000Z"])
+
+
+@pytest.mark.parametrize(
+    ("value", "utc"),
+    [
+        ("20260820T090000Z", "2026-08-20T09:00:00.000000Z"),
+        ("2026-08-20T09:00:00+0530", "2026-08-20T03:30:00.000000Z"),
+        ("2026-08-20T09:00:00+05", "2026-08-20T04:00:00.000000Z"),
+        ("2026-08-20T09:00:00.5Z", "2026-08-20T09:00:00.500000Z"),
+    ],
+)
+def test_new_timestamps_mean_the_same_on_every_python(value: str, utc: str) -> None:
+    """These forms are parsed here, not by fromisoformat, whose rules differ by version."""
+    assert validate_timestamp(value) == value
+    assert canonical_sort_key(value) == utc
+
+
+def test_forms_only_newer_pythons_understand_are_refused_as_new_input() -> None:
+    """A week date accepted on 3.11+ would make the vault unreadable on 3.10."""
+    with pytest.raises(ValidationError, match="ISO-8601"):
+        validate_timestamp("2026-W34-4T09:00:00Z")
+    validate_timestamp("2026-08-20T09:00:00+00:00", stored=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not check parent directories")
+def test_an_untrusted_link_behind_a_trusted_one_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`trusted -> untrusted/sub`: the path goes through `untrusted` without spelling it."""
+    real = tmp_path / "real"
+    (real / "sub" / "proj").mkdir(parents=True)
+    untrusted = tmp_path / "untrusted"
+    untrusted.symlink_to(real, target_is_directory=True)
+    trusted = tmp_path / "trusted"
+    trusted.symlink_to(Path("untrusted") / "sub", target_is_directory=True)
+    assert normalize_root(trusted / "proj") == (real / "sub" / "proj").resolve()
+    monkeypatch.setattr(validation_module, "trusted_link", lambda path: path != untrusted)
+    with pytest.raises(ValidationError, match="owned by another user"):
+        normalize_root(trusted / "proj")
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop, target_is_directory=True)
+    with pytest.raises(ValidationError):
+        normalize_root(loop / "proj")

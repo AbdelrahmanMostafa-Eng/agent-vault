@@ -140,6 +140,9 @@ class VaultLock:
         self.exclusive = exclusive
         self.timeout = lock_timeout() if timeout is None else timeout
         self._fd: int | None = None
+        # True while "holding" a shared lock on a read-only file system with no
+        # lock file: nothing can write there, so there is nothing to exclude.
+        self._unneeded = False
 
     def __enter__(self) -> VaultLock:
         self.acquire()
@@ -155,9 +158,9 @@ class VaultLock:
 
     @property
     def held(self) -> bool:
-        return self._fd is not None
+        return self._fd is not None or self._unneeded
 
-    def _open(self) -> int:
+    def _open(self) -> int | None:
         reject_link(self.path, "Agent-Vault operation lock")
         try:
             fd = os.open(self.path, _OPEN_FLAGS, 0o600)
@@ -174,7 +177,11 @@ class VaultLock:
             try:
                 fd = os.open(self.path, _READ_FLAGS)
             except FileNotFoundError as missing:
-                raise RepositoryError("Agent-Vault repository is not initialized") from missing
+                if exc.errno == errno.EROFS:
+                    return None  # read-only file system: no writer can exist
+                raise storage_error(
+                    "Unable to create the Agent-Vault operation lock", exc
+                ) from missing
             except OSError as retry:
                 raise storage_error(
                     "Unable to acquire the Agent-Vault operation lock", retry
@@ -191,7 +198,7 @@ class VaultLock:
 
     def acquire(self) -> None:
         """Wait for the lock, up to the configured timeout."""
-        if self._fd is not None:
+        if self.held:
             raise RepositoryError("Agent-Vault lock is already held by this operation")
         if not self.storage.is_dir():
             raise RepositoryError("Agent-Vault repository is not initialized")
@@ -199,6 +206,9 @@ class VaultLock:
         delay = 0.005
         while True:
             fd = self._open()
+            if fd is None:
+                self._unneeded = True
+                return
             try:
                 locked = _try_lock(fd, self.exclusive)
             except OSError as exc:
@@ -226,6 +236,7 @@ class VaultLock:
 
     def release(self) -> None:
         """Release the lock if held."""
+        self._unneeded = False
         fd, self._fd = self._fd, None
         if fd is None:
             return

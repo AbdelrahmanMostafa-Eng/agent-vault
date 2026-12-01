@@ -242,3 +242,43 @@ def test_1_0_0_restore_leftovers_next_to_a_vault_are_ignored_then_moved(tmp_path
     )
     assert len(moved) == 1 and (moved[0] / "context.key").is_file()
     assert json.loads(run_cli("status", str(root)).stdout)["interrupted_restore"] == []
+
+
+@pytest.mark.skipif(git is None, reason="git is not installed")
+def test_a_killed_backup_leaves_nothing_git_would_pick_up(tmp_path: Path) -> None:
+    """The unfinished archive holds the key; it must never show up as an untracked file."""
+    from tests.helpers import REPO
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    assert run_cli("init", str(root)).returncode == 0
+    assert run_cli("record", "secret plan", "--path", str(root)).returncode == 0
+    destination = root / "backups" / "vault.zip"
+    killed = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "tests" / "crash_driver.py"),
+            "crash",
+            "backup.archive-written",
+            "1",
+            "--",
+            "backup",
+            str(destination),
+            "--path",
+            str(root),
+        ],
+        env=cli_env(),
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert killed.returncode == 86, killed.stderr
+    assert not destination.exists()
+    untracked = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".tmp" not in untracked, untracked

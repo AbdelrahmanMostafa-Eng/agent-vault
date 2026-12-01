@@ -14,7 +14,7 @@ moves to `2.0`; see "Upgrading" below.
 - Vaults and backup archives made by 1.0.0 keep working. Reading a 1.0.0 vault
   does not upgrade it or change its memories. The first write, or `agent-vault migrate`, upgrades it to
   internal schema 2.0 in one transaction, after writing a verified backup to
-  `.agentvault/backups/pre-migration-1.1-<time>.zip`.
+  `.agentvault/backups/pre-migration-<1.0 or 1.1>-<time>.zip`.
 - Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
   2.0 is newer than this release"). Upgrade every agent that shares a vault,
   and stop 1.0.0 agents before upgrading: 1.0.0 readers do not take the lock.
@@ -118,7 +118,21 @@ These were found by independent reviews of the new code before release.
 - Timestamps before year 1000 or at the edges of the supported range no longer
   break the order of memories or make a vault unreadable.
 - `restore` refuses an archive with more than three members, or a large
-  directory, before parsing it.
+  directory, before parsing it, reading the archive's end records exactly as
+  Python's `zipfile` does and from the same open file.
+- A `restore` that succeeded is no longer reported as failed when another agent
+  writes to the restored vault at once; every check runs before the switch.
+- Saved directories in `backups/` (a replaced vault that could not be verified,
+  moved 1.0.0 leftovers) are listed by `status`, `verify` and `forget`.
+- A killed `backup` leaves its unfinished archive inside a directory that Git
+  ignores, not as a file `git add` would pick up.
+- Suggested repair commands on Windows quote the path for both cmd.exe and
+  PowerShell, or leave it out when no quoting is safe.
+- New timestamps are parsed the same way on Python 3.10 and later versions.
+- The parent-directory link check follows links the way the system does.
+- A read-only copy of a vault without a lock file can be read.
+- A 1.0.0-format vault whose search index 1.0.0 left stale can still be backed
+  up before it is upgraded; the stale index is reported as a warning.
 
 ### Added
 

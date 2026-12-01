@@ -485,9 +485,13 @@ def test_restore_missing_archive_and_memory_count_mismatch(
         restore(tmp_path / "missing-target", tmp_path / "missing.zip")
     archive = tmp_path / "count.zip"
     backup(project, archive)
-    monkeypatch.setattr(lifecycle_module, "check_session", lambda session: {"memory_count": 1})
+    # The count is checked on the staged copy, before anything is installed.
+    # (It used to be re-checked after the switch, which turned a write by
+    # another agent right after a restore into a false failure.)
+    monkeypatch.setattr(lifecycle_module, "check_contents", lambda session: (99, []))
     with pytest.raises(LifecycleError, match="memory count"):
         restore(tmp_path / "count-target", archive)
+    assert not (tmp_path / "count-target" / ".agentvault").exists()
 
 
 def test_key_rotation_failure_before_and_after_journal(

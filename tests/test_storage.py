@@ -537,3 +537,32 @@ def test_reading_works_when_the_vault_is_not_writable(project: Path) -> None:
         storage.chmod(0o700)
         for path in files:
             path.chmod(0o600)
+
+
+def test_a_read_only_copy_without_a_lock_file_can_be_read(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agent-Vault 1.0.0's oldest vaults have no lock file; on a read-only copy none can be made."""
+    import errno
+
+    import agent_vault.locking as locking
+
+    (project / ".agentvault" / ".operation.lock").unlink()
+    real_open = os.open
+
+    def read_only_open(path: object, flags: int, *args: object) -> int:
+        if flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
+            raise OSError(errno.EROFS, "Read-only file system")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(locking.os, "open", read_only_open)
+    assert fetch_state(project).project["root_path"] == str(project)
+
+    def no_permission(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_CREAT:
+            raise OSError(errno.EACCES, "Permission denied")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(locking.os, "open", no_permission)
+    with pytest.raises(RepositoryError, match="create the Agent-Vault operation lock"):
+        fetch_state(project)

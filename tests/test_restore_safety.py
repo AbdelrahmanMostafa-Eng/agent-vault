@@ -16,6 +16,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import sql
 from tests.helpers import copy_fixture, memories_of, restrict_tree, run_cli, tree_digest
 
@@ -251,3 +253,62 @@ def test_repair_never_removes_a_vault_that_is_still_being_built(tmp_path: Path) 
     finally:
         discard_root_temp_dir(building)
     assert not building.exists()
+
+
+def test_a_write_right_after_a_restore_does_not_turn_it_into_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everything is verified before the switch; another agent may write right after it."""
+    import agent_vault.lifecycle as lifecycle_module
+    from agent_vault.lifecycle import restore
+    from agent_vault.storage import add_memory
+    from tests.conftest import make_memory
+
+    source = tmp_path / "source"
+    source.mkdir()
+    assert run_cli("init", str(source)).returncode == 0
+    assert run_cli("record", "from the archive", "--path", str(source)).returncode == 0
+    archive = tmp_path / "archive.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    target = tmp_path / "target"
+    target.mkdir()
+    assert run_cli("init", str(target)).returncode == 0
+
+    for name in ("_restore_new", "_restore_over"):
+        original = getattr(lifecycle_module, name)
+
+        def then_another_agent_writes(  # type: ignore[no-untyped-def]
+            *args: object, _original=original, _name=name, **kwargs: object
+        ):
+            outcome = _original(*args, **kwargs)
+            vault = target if _name == "_restore_over" else tmp_path / "fresh"
+            add_memory(vault, make_memory(f"written-by-another-agent-{_name}"))
+            return outcome
+
+        monkeypatch.setattr(lifecycle_module, name, then_another_agent_writes)
+
+    replaced = restore(target, archive, overwrite=True)
+    assert replaced["status"] == "restored" and "previous_vault_backup" in replaced
+    fresh = restore(tmp_path / "fresh", archive)
+    assert fresh["status"] == "restored"
+
+
+def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:
+    """A replaced vault that could not be verified is saved as a directory holding its key."""
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    sql(root, "UPDATE memories SET payload = 'damaged' WHERE id = 'fixture-0002'")
+    archive, _ = _archive_without(tmp_path, ("fixture-0001",))
+    restored = run_cli("restore", str(archive), "--path", str(root), "--force")
+    assert restored.returncode == 0, restored.stderr
+    saved = {
+        Path(value).name
+        for key, value in json.loads(restored.stdout).items()
+        if key.startswith("previous_vault")
+    }
+    assert saved and all((root / ".agentvault" / "backups" / name).is_dir() for name in saved)
+
+    listed = set(json.loads(run_cli("status", str(root)).stdout)["automatic_backups"])
+    assert saved <= listed
+    memory_id = memories_of(run_cli("fetch", str(root)))[0]["id"]
+    forgotten = json.loads(run_cli("forget", memory_id, "--path", str(root)).stdout)
+    assert saved <= set(forgotten["automatic_backups"])

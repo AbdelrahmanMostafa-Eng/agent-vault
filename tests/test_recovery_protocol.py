@@ -176,3 +176,39 @@ def test_interrupted_1_0_0_restore_can_be_repaired(tmp_path: Path) -> None:
     assert repaired.returncode == 0, repaired.stderr
     assert memories_of(run_cli("fetch", str(root))) == expected["memories"]
     assert not list(root.glob(".agentvault.previous-*"))
+
+
+def test_a_killed_probe_of_1_0_0_restore_leftovers_is_cleaned_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe copies a database next to the vault; a killed repair must not leave it forever."""
+    import os
+    import time
+
+    import agent_vault.legacy as legacy_module
+    import agent_vault.vault as vault_module
+
+    root = copy_fixture("restore-crash", tmp_path / "project")
+    before = {entry.name for entry in root.iterdir()}
+
+    def killed(*args: object, **kwargs: object) -> None:
+        raise SystemExit("killed while probing")
+
+    with monkeypatch.context() as context:
+        context.setattr(legacy_module, "probe_pair", killed)
+        # A killed process leaves the directory, and the OS releases its lock.
+        context.setattr(legacy_module, "discard_root_temp_dir", vault_module._stop_building)
+        with pytest.raises(SystemExit):
+            legacy_module.recover_restore(root)
+    left = [entry for entry in root.iterdir() if entry.name not in before]
+    assert left, "the kill should leave the probe directory behind"
+    status = json.loads(run_cli("status", str(root)).stdout)
+    assert {entry.name for entry in left} <= set(status["incomplete_initializations"])
+    long_ago = time.time() - 3600
+    for entry in left:
+        for path in (entry, entry / ".operation.lock"):
+            if path.exists():
+                os.utime(path, (long_ago, long_ago))
+    repaired = run_cli("verify", "--repair", str(root))
+    assert repaired.returncode == 0, repaired.stderr
+    assert not any(entry.exists() for entry in left)

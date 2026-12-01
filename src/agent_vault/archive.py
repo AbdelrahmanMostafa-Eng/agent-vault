@@ -33,12 +33,12 @@ import threading
 import time
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import __version__, db, fs, schema
 from .crypto import derive_keys
@@ -110,49 +110,34 @@ def check_member(name: str, file_size: int, compress_size: int, compress_type: i
 # The central directory of three members with ZIP64 fields is a few hundred
 # bytes; anything much larger is refused before zipfile parses it.
 MAX_CENTRAL_DIRECTORY_BYTES = 4096
-_EOCD = struct.Struct("<4s4H2LH")
-_ZIP64_LOCATOR = struct.Struct("<4sLQL")
-_ZIP64_EOCD = struct.Struct("<4sQ2H2L4Q")
+# zipfile's own reader of the end records (classic and ZIP64): the check must
+# see exactly the record ZipFile will act on, and the way zipfile finds the
+# ZIP64 record differs between Python patch releases. Present in 3.10-3.14.
+_END_RECORD_FUNCTION = "_EndRecData"
+_END_RECORD: Callable[[BinaryIO], list[Any] | None] = getattr(zipfile, _END_RECORD_FUNCTION)
+_ENTRIES_TOTAL = 4
+_DIRECTORY_SIZE = 5
 
 
-def check_central_directory(path: Path) -> None:
-    """Read only the archive's end record and refuse anything but three small members.
+def check_central_directory(handle: BinaryIO) -> None:
+    """Refuse an archive whose directory is not three small members, before parsing it.
 
-    ``zipfile`` builds every central directory entry in memory when it opens
-    an archive, so an archive with a huge directory would cost memory in
-    proportion to its entry count before the member check could refuse it.
+    ``zipfile`` reads the whole central directory into memory when an archive
+    is opened, so a huge directory would cost memory before the member check
+    could refuse it. Callers pass the same open file to ``zipfile.ZipFile``
+    afterwards, so the file cannot be replaced between the check and the use.
     """
     try:
-        with path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            size = handle.tell()
-            tail_length = min(size, _EOCD.size + 0xFFFF)
-            handle.seek(size - tail_length)
-            tail = handle.read(tail_length)
-            position = tail.rfind(b"PK\x05\x06")
-            if position < 0 or position + _EOCD.size > len(tail):
-                raise LifecycleError("Backup archive is invalid or damaged")
-            fields = _EOCD.unpack_from(tail, position)
-            entries, directory_bytes = fields[4], fields[5]
-            if entries == 0xFFFF or directory_bytes == 0xFFFFFFFF or fields[6] == 0xFFFFFFFF:
-                locator_at = position - _ZIP64_LOCATOR.size
-                if locator_at < 0:
-                    raise LifecycleError("Backup archive is invalid or damaged")
-                locator = _ZIP64_LOCATOR.unpack_from(tail, locator_at)
-                if locator[0] != b"PK\x06\x07" or locator[2] + _ZIP64_EOCD.size > size:
-                    raise LifecycleError("Backup archive is invalid or damaged")
-                handle.seek(locator[2])
-                record = _ZIP64_EOCD.unpack(handle.read(_ZIP64_EOCD.size))
-                if record[0] != b"PK\x06\x06":
-                    raise LifecycleError("Backup archive is invalid or damaged")
-                entries, directory_bytes = record[7], record[8]
-    except OSError as exc:
-        raise LifecycleError("Backup archive could not be read") from exc
-    except struct.error as exc:
+        record = _END_RECORD(handle)
+    except (zipfile.BadZipFile, OSError, ValueError, struct.error) as exc:
         raise LifecycleError("Backup archive is invalid or damaged") from exc
-    if entries != len(MEMBERS):
+    finally:
+        handle.seek(0)
+    if record is None:
+        raise LifecycleError("Backup archive is invalid or damaged")
+    if record[_ENTRIES_TOTAL] != len(MEMBERS):
         raise LifecycleError("Backup archive contains unexpected, duplicate, or missing files")
-    if directory_bytes > MAX_CENTRAL_DIRECTORY_BYTES:
+    if record[_DIRECTORY_SIZE] > MAX_CENTRAL_DIRECTORY_BYTES:
         raise LifecycleError("Backup archive contains an unsafe member")
 
 
@@ -239,7 +224,7 @@ def parse_manifest(data: bytes) -> dict[str, Any]:
     if not isinstance(created_at, str):
         raise LifecycleError("Backup manifest timestamp is invalid")
     try:
-        validate_timestamp(created_at, "backup created_at")
+        validate_timestamp(created_at, "backup created_at", stored=True)
     except AgentVaultError as exc:
         raise LifecycleError("Backup manifest timestamp is invalid") from exc
     for name in ("database_sha256", "key_sha256"):
@@ -396,9 +381,18 @@ def _write_zip(
 
 def verify_archive(path: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     """Re-read an archive exactly as ``restore`` would, without extracting it."""
-    check_central_directory(path)
     try:
-        with zipfile.ZipFile(path) as bundle:
+        raw = path.open("rb")
+    except OSError as exc:
+        raise LifecycleError("Backup archive could not be read") from exc
+    with raw:
+        check_central_directory(raw)
+        return _verify_open_archive(raw, manifest)
+
+
+def _verify_open_archive(raw: BinaryIO, manifest: dict[str, Any] | None) -> dict[str, Any]:
+    try:
+        with zipfile.ZipFile(raw) as bundle:
             infos = inspect_archive(bundle)
             found = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
             db_digest, _ = stream_member(bundle, infos[DATABASE_FILENAME], None)
@@ -425,8 +419,14 @@ def _publish(
     overwrite: bool,
     compression: int,
 ) -> None:
-    temporary = fs.temporary_sibling(destination)
+    # The unfinished archive holds the key. It is written inside a private
+    # directory that ignores itself in Git, so a killed backup leaves nothing
+    # that `git add` would pick up; the next backup or writer removes it.
+    workspace = fs.temporary_sibling(destination)
+    fs.make_private_dir(workspace)
     try:
+        fs.ensure_self_ignoring(workspace)
+        temporary = workspace / destination.name
         _write_zip(temporary, snapshot, master, manifest, compression)
         fs.durable_step("backup.archive-written")
         verify_archive(temporary, manifest)
@@ -435,8 +435,7 @@ def _publish(
         fs.replace_durably(temporary, destination)
         fs.durable_step("backup.published")
     finally:
-        if temporary.exists():
-            temporary.unlink()
+        fs.remove_tree(workspace)
 
 
 def write_archive(

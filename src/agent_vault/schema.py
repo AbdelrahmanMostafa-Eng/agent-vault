@@ -159,16 +159,20 @@ def _check_constraints(connection: sqlite3.Connection, tables: set[str], message
 
 
 _AROUND_PUNCTUATION = re.compile(r"\s*([(),])\s*")
+_QUOTED_TABLE_NAME = re.compile(r'^CREATE TABLE "([a-z_]+)"')
 
 
 def _normalized(sql: str) -> str:
-    """A statement with layout differences removed: whitespace and identifier quotes.
+    """A statement with layout-only differences removed.
 
-    SQLite stores each CREATE statement as it was written, and a renamed
-    table's statement is rewritten with the new name quoted; neither changes
-    what the statement defines.
+    SQLite stores each CREATE statement as it was written, and rewrites a
+    renamed table's statement with the new name in quotes. Whitespace (which
+    never joins two words when removed next to punctuation) and the quotes
+    around that one table name are therefore ignored. Nothing else is:
+    quotes elsewhere can turn keywords into a type name and drop constraints.
     """
-    return _AROUND_PUNCTUATION.sub(r"\1", " ".join(sql.split())).replace('"', "")
+    compact = _AROUND_PUNCTUATION.sub(r"\1", " ".join(sql.split()))
+    return _QUOTED_TABLE_NAME.sub(r"CREATE TABLE \1", compact)
 
 
 def _canonical_objects() -> set[tuple[str, str, str]]:
@@ -207,6 +211,9 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
         }
         if found != _canonical_objects() or tables != set(_CURRENT_TABLES):
             raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
+        _check_constraints(
+            connection, tables, "Agent-Vault database layout does not match schema 2.0"
+        )
         return
     unexpected = tables - set(_LEGACY_REQUIRED) - _LEGACY_OPTIONAL_TABLES
     if unexpected or not set(_LEGACY_REQUIRED) <= tables or not indexes <= _LEGACY_INDEXES:

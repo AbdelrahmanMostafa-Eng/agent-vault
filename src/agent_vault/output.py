@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import re
 import shlex
-import subprocess
 import sys
 from typing import Any, TextIO
 
@@ -43,11 +42,34 @@ def safe_text(text: str) -> str:
     return _UNSAFE_IN_TEXT.sub(_escape_text, text)
 
 
+# Characters that mean nothing to cmd.exe or PowerShell inside double quotes.
+_WINDOWS_QUOTABLE = re.compile(r"[\w .:\\/()\[\]{}+,;=@#~'-]+")
+_WINDOWS_WORD = re.compile(r"[A-Za-z0-9_.-]+")
+
+
 def shell_command(*arguments: str) -> str:
     """A command line a person or an agent can paste safely, whatever the paths contain."""
     if sys.platform == "win32":  # pragma: windows-only
-        return subprocess.list2cmdline(arguments)
+        return windows_command(arguments)
     return shlex.join(arguments)  # pragma: posix-only
+
+
+def windows_command(arguments: tuple[str, ...]) -> str:
+    """Quote for both cmd.exe and PowerShell, or leave a path out.
+
+    No quoting is safe in both shells for ``%``, ``$``, backticks, ``^``,
+    ``!`` or ``"``, so an argument with any character outside a plain set is
+    replaced by a placeholder instead of being printed into the command.
+    """
+    words = []
+    for argument in arguments:
+        if _WINDOWS_WORD.fullmatch(argument):
+            words.append(argument)
+        elif _WINDOWS_QUOTABLE.fullmatch(argument):
+            words.append('"' + argument + ("\\" if argument.endswith("\\") else "") + '"')
+        else:
+            words.append('"<project path>"')
+    return " ".join(words)
 
 
 def _write(stream: TextIO, text: str) -> None:

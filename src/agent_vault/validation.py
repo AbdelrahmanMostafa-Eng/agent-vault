@@ -144,22 +144,28 @@ def validate_memory_id(value: object) -> str:
     return value
 
 
-_ISO_TIMESTAMP = re.compile(
-    r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})?"
+_FRACTION_AND_OFFSET = r"(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}(?::?\d{2})?)?"
+_ISO_TIMESTAMPS = (
+    # Extended form, as Agent-Vault writes it: 2026-08-20T09:00:00Z
+    re.compile(r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})" + _FRACTION_AND_OFFSET),
+    # Basic form: 20260820T090000Z
+    re.compile(r"(\d{4})(\d{2})(\d{2})[Tt](\d{2})(\d{2})(\d{2})" + _FRACTION_AND_OFFSET),
 )
 
 
-def parse_timestamp(value: str) -> datetime:
+def parse_timestamp(value: str, *, stored: bool = False) -> datetime:
     """Parse an ISO-8601 timestamp the same way on every supported Python.
 
     ``datetime.fromisoformat`` accepts more forms on Python 3.11+ than on 3.10
-    (for example one-digit fractions), so the common extended form is parsed
-    here; anything else falls back to ``fromisoformat`` so that values earlier
-    releases accepted remain readable.
+    (week dates, one-digit fractions, ...), so the extended and basic forms are
+    parsed here and new values must use one of them. Only ``stored`` values,
+    which an earlier release may have accepted, fall back to ``fromisoformat``.
     """
     text = value.strip()
-    match = _ISO_TIMESTAMP.fullmatch(text)
+    match = next((found for pattern in _ISO_TIMESTAMPS if (found := pattern.fullmatch(text))), None)
     if match is None:
+        if not stored:
+            raise ValueError("unsupported timestamp form")
         return datetime.fromisoformat(text.replace("Z", "+00:00"))
     year, month, day, hour, minute, second, fraction, offset = match.groups()
     microsecond = int((fraction or "0")[:6].ljust(6, "0"))
@@ -169,7 +175,8 @@ def parse_timestamp(value: str) -> datetime:
             zone = timezone.utc
         else:
             sign = 1 if offset[0] == "+" else -1
-            hours, minutes = int(offset[1:3]), int(offset[4:6])
+            digits = offset[1:].replace(":", "")
+            hours, minutes = int(digits[:2]), int(digits[2:] or "0")
             if hours > 23 or minutes > 59:
                 raise ValueError("invalid UTC offset")
             zone = timezone(sign * timedelta(hours=hours, minutes=minutes))
@@ -178,11 +185,11 @@ def parse_timestamp(value: str) -> datetime:
     )
 
 
-def validate_timestamp(value: str, field: str = "timestamp") -> str:
+def validate_timestamp(value: str, field: str = "timestamp", *, stored: bool = False) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValidationError(f"{field} must be an ISO-8601 timestamp")
     try:
-        parsed = parse_timestamp(value)
+        parsed = parse_timestamp(value, stored=stored)
     except ValueError as exc:
         raise ValidationError(f"{field} must be an ISO-8601 timestamp") from exc
     if parsed.tzinfo is None:
@@ -197,8 +204,8 @@ def canonical_sort_key(value: str) -> str:
     comparing them as strings (as 1.0.0 did) orders ``+02:00`` and ``Z`` values
     incorrectly. Schema 2.0 orders by this key instead.
     """
-    validate_timestamp(value, "memory created_at")
-    parsed = parse_timestamp(value)
+    validate_timestamp(value, "memory created_at", stored=True)
+    parsed = parse_timestamp(value, stored=True)
     try:
         moment = parsed.astimezone(timezone.utc)
     except OverflowError:
@@ -223,7 +230,7 @@ def validate_memory(memory: Memory, *, stored: bool = False) -> Memory:
         raise ValidationError(f"kind must be one of: {', '.join(MEMORY_KINDS)}")
     if memory.sensitivity not in SENSITIVITY_LEVELS:
         raise ValidationError(f"sensitivity must be one of: {', '.join(SENSITIVITY_LEVELS)}")
-    validate_timestamp(memory.created_at, "memory created_at")
+    validate_timestamp(memory.created_at, "memory created_at", stored=stored)
     return Memory(
         id=memory.id,
         kind=memory.kind,
@@ -295,22 +302,47 @@ def trusted_link(path: Path) -> bool:
 
 
 def _reject_untrusted_ancestors(candidate: Path, message: str) -> None:
-    """Check every directory the path passes through, as the system will walk it.
+    if sys.platform == "win32":  # pragma: windows-only
+        return  # Windows does not check parent directories (see the security model).
+    _walk_ancestors(candidate, message)  # pragma: posix-only
 
-    ``..`` is not collapsed first: ``link/../x`` passes through ``link`` (and
-    then its target's parent), so ``link`` must be checked too.
+
+def _walk_ancestors(candidate: Path, message: str) -> None:  # pragma: posix-only
+    """Walk the parent directories as the system will, checking every link on the way.
+
+    ``..`` is not collapsed first (``link/../x`` passes through ``link``), and
+    a link's target is walked too, so an untrusted link cannot hide behind a
+    trusted one.
     """
     absolute = candidate if candidate.is_absolute() else Path.cwd() / candidate
-    parts = absolute.parts
-    for end in range(1, len(parts)):
-        prefix = Path(*parts[:end])
-        if prefix.name in ("", ".."):
+    remaining = list(absolute.parts[1:-1])
+    current = Path(absolute.anchor)
+    hops = 0
+    while remaining:
+        part = remaining.pop(0)
+        if part == "..":
+            current = current.parent
             continue
+        step = current / part
         try:
-            if is_link(prefix) and not trusted_link(prefix):
-                raise ValidationError(message)
+            linked = is_link(step)
+            target = Path(os.readlink(step)) if linked else None
         except OSError as exc:
             raise ValidationError(message) from exc
+        if target is None:
+            current = step
+            continue
+        hops += 1
+        if not trusted_link(step) or hops > _MAX_LINK_HOPS:
+            raise ValidationError(message)
+        if target.is_absolute():
+            current = Path(target.anchor)
+            remaining = list(target.parts[1:]) + remaining
+        else:
+            remaining = list(target.parts) + remaining
+
+
+_MAX_LINK_HOPS = 40
 
 
 def normalize_root(value: Path, *, must_exist: bool = True) -> Path:

@@ -154,8 +154,9 @@ restore, `verify --repair` verifies the moved-aside vault and renames it back.
 `context.db` and `context.key`; regular, unencrypted, STORED or DEFLATE members;
 at most 64 KiB, 4 GiB and 1 KiB; declared size at most 1000 times the compressed
 size; total size bounded. `backup` takes a shared lock, verifies every memory,
-snapshots the database with SQLite's backup API, writes the ZIP to a temporary
-file next to the destination, re-reads it with the restore-side checks
+snapshots the database with SQLite's backup API, writes the ZIP inside a
+private, Git-ignored temporary directory next to the destination, re-reads it
+with the restore-side checks
 (including CRC-32 and SHA-256 of every member), and renames it into place.
 `restore` streams members into a private staging directory, checks digests
 against the manifest, decrypts every memory, upgrades 1.x copies, sets the

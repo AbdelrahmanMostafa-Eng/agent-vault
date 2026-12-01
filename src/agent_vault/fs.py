@@ -146,6 +146,9 @@ def make_private_dir(path: Path, *, exist_ok: bool = False) -> None:
             raise
     except OSError as exc:
         raise storage_error("Unable to create an Agent-Vault directory", exc) from exc
+    else:
+        # The new entry must survive a power loss too (a backup directory, say).
+        fsync_dir(path.parent)
     harden_dir(path)
 
 

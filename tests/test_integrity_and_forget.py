@@ -246,3 +246,23 @@ def test_forget_removes_a_damaged_memory_from_a_1_0_0_vault(tmp_path: Path, case
     assert {memory["id"] for memory in memories_of(run_cli("fetch", str(root)))} == expected
     assert run_cli("record", "after forget", "--path", str(root)).returncode == 0
     assert run_cli("verify", str(root)).returncode == 0
+
+
+def test_a_1_0_0_vault_with_a_stale_index_can_still_be_backed_up(tmp_path: Path) -> None:
+    """1.0.0's own rotate-key left stale tokens; 1.1 does not use them for such vaults.
+
+    The repair upgrades the vault for good, so backing up the old format first
+    must still be possible; the stale index is reported as a warning.
+    """
+    root = copy_fixture("rotated-1.1", tmp_path / "project")
+    verified = run_cli("verify", str(root))
+    assert verified.returncode == 1 and "search index" in verified.stderr
+    archive = tmp_path / "before-upgrade.zip"
+    result = run_cli("backup", str(archive), "--path", str(root))
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["format_version"] == "1"
+    assert any("search index" in warning for warning in report["warnings"])
+    restored = run_cli("restore", str(archive), "--path", str(tmp_path / "restored"))
+    assert restored.returncode == 0, restored.stderr
+    assert run_cli("verify", str(tmp_path / "restored")).returncode == 0

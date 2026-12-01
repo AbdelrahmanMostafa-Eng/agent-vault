@@ -433,3 +433,20 @@ def test_the_suggested_repair_command_is_quoted(tmp_path: Path) -> None:
     refused = run_cli("init", str(root))
     assert refused.returncode == 1
     assert shlex.quote(str(root)) in refused.stderr
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (r"C:\work\proj", r'agent-vault verify --repair "C:\work\proj"'),
+        (r"C:\work\my proj (1)", r'agent-vault verify --repair "C:\work\my proj (1)"'),
+        ("C:\\", 'agent-vault verify --repair "C:\\\\"'),
+        (r"C:\work\proj&calc", 'agent-vault verify --repair "<project path>"'),
+        (r"C:\work\my proj $(Start-Process calc)", 'agent-vault verify --repair "<project path>"'),
+        (r"C:\work\%PATH%", 'agent-vault verify --repair "<project path>"'),
+    ],
+)
+def test_windows_commands_are_safe_in_cmd_and_powershell(path: str, expected: str) -> None:
+    from agent_vault.output import windows_command
+
+    assert windows_command(("agent-vault", "verify", "--repair", path)) == expected

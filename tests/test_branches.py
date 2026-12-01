@@ -984,7 +984,10 @@ def test_central_directory_check_refuses_malformed_end_records(tmp_path: Path) -
         check(zip64)  # markers without a ZIP64 record: zipfile counts 65535 entries
     for offset in (10, 10**9):  # a locator pointing outside the file
         locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, offset, 1)
-        with pytest.raises(LifecycleError, match="invalid or damaged"):
+        # Refused either way; which message depends on the Python patch release,
+        # because the check uses zipfile's own reader (newer ones reject the bad
+        # locator, older ones fall back to the classic record's 65535 entries).
+        with pytest.raises(LifecycleError, match="invalid or damaged|unexpected, duplicate"):
             check(locator + zip64)
     oversized = eocd.pack(b"PK\x05\x06", 0, 0, 3, 3, 100_000, 0, 0)
     with pytest.raises(LifecycleError, match="unsafe member"):

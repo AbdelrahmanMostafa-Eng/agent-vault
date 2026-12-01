@@ -40,8 +40,9 @@ version 1.1.0.
 ```
 
 Directories are owner-only (POSIX `0700`, files `0600`; on Windows a protected
-DACL granting full control to `OWNER RIGHTS` only). Files are created with
-`O_EXCL` and their permissions set before any byte is written; key files are
+DACL granting full control to `OWNER RIGHTS` only). Files are created
+exclusively and owner-only from the start (POSIX: `O_EXCL` with mode `0600`;
+Windows: `CreateFileW`/`CreateDirectoryW` with the protected DACL, not shared); key files are
 read through the open descriptor so they cannot be swapped between the check
 and the read. Links (symlinks, Windows junctions) are refused for every vault
 path.
@@ -171,10 +172,12 @@ JSON output is written as UTF-8 bytes with terminal-active characters escaped.
 | File | Covers |
 | --- | --- |
 | `test_recovery_protocol.py` | Lock discipline and 1.0.0 crash leftovers, driven through the CLI. |
-| `test_crash_safety.py` | Kills a real CLI process at every crash point of every mutating command. |
+| `test_crash_safety.py` | Kills a real CLI process at every crash point of every mutating command, and separately interrupts it there with Ctrl+C (`KeyboardInterrupt`), which runs every exception handler. |
+| `test_restore_safety.py` | Restore decides everything on the staged copy; 1.0.0 leftovers of a replaced vault are never applied. |
 | `test_stress.py` | Many processes on one vault; restore racing readers. |
 | `test_properties.py`, `test_fuzz.py` | Hypothesis properties; damaged databases, journals and archives. |
 | `test_archive_contract.py`, `test_git_and_destinations.py`, `test_search_index.py`, `test_integrity_and_forget.py` | Backup limits and streaming; Git and destination rules; index integrity and key separation; row identity and `forget`. |
+| `test_windows_acl.py` | Windows only: private files and directories are owner-only from the moment they are created. |
 | `test_storage.py`, `test_lifecycle.py`, `test_cli.py`, `test_crypto.py`, `test_validation.py`, `test_branches.py` | Unit and integration behavior and every error path. |
 
 `tests/fixtures/v1.0.0` holds vaults, an archive and crash leftovers produced by

@@ -8,6 +8,7 @@ alone produces an owner-only access list, even in a folder everyone can read.
 
 from __future__ import annotations
 
+import os
 import zipfile
 from pathlib import Path
 
@@ -63,3 +64,39 @@ def test_backup_archives_are_owner_only_at_creation(shared: Path, tmp_path: Path
     with zipfile.ZipFile(destination) as bundle:
         assert "context.key" in bundle.namelist()
     assert not [entry for entry in shared.iterdir() if ".snapshot-" in entry.name]
+
+
+def test_creation_refuses_existing_paths(tmp_path: Path) -> None:
+    (tmp_path / "file").write_bytes(b"")
+    with pytest.raises(FileExistsError):
+        _winsec.create_private_file(tmp_path / "file")
+    with pytest.raises(FileExistsError):
+        _winsec.create_private_directory(tmp_path)
+
+
+def test_a_descriptor_failure_closes_the_new_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import msvcrt
+
+    def refuse(handle: int, flags: int) -> int:
+        raise OSError("no descriptor")
+
+    monkeypatch.setattr(msvcrt, "open_osfhandle", refuse)
+    target = tmp_path / "new"
+    with pytest.raises(OSError, match="no descriptor"):
+        _winsec.create_private_file(target)
+    os.unlink(target)  # the handle was closed: an unshared open handle would block this
+
+
+def test_access_list_failures_raise(tmp_path: Path) -> None:
+    missing = tmp_path / "missing"
+    with pytest.raises(OSError):
+        with _winsec._attributes("not a security descriptor"):  # type: ignore[attr-defined]
+            pass
+    with pytest.raises(OSError):
+        _winsec._apply(tmp_path, "not a security descriptor")  # type: ignore[attr-defined]
+    with pytest.raises(OSError):
+        _winsec.protect_file(missing)
+    with pytest.raises(OSError):
+        _winsec.read_dacl(missing)

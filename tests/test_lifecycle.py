@@ -417,9 +417,9 @@ def test_lifecycle_directory_sidecar_and_integrity_failures(
 ) -> None:
     bad_dir = tmp_path / "bad-dir"
     with monkeypatch.context() as context:
-        context.setattr(
-            fs.os, "mkdir", lambda *a, **k: (_ for _ in ()).throw(OSError(13, "denied"))
-        )
+        denied = lambda *a, **k: (_ for _ in ()).throw(OSError(13, "denied"))  # noqa: E731
+        context.setattr(fs.os, "mkdir", denied)  # POSIX creation
+        context.setattr(fs._winsec, "create_private_directory", denied)  # Windows creation
         with pytest.raises(RepositoryError, match="directory"):
             fs.make_private_dir(bad_dir)
     key_path(project).unlink()

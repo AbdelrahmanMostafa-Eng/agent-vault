@@ -1,0 +1,187 @@
+"""Restore decides everything before it switches the vault.
+
+A restore either installs exactly the archive's memories in a vault that passes
+`verify`, or leaves the existing vault as it was. Nothing left by the vault being
+replaced (including Agent-Vault 1.0.0 rotation leftovers) may act on the
+restored one afterwards.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import sqlite3
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+
+from tests.conftest import sql
+from tests.helpers import copy_fixture, memories_of, restrict_tree, run_cli, tree_digest
+
+
+def _ids(root: Path) -> set[str]:
+    result = run_cli("fetch", str(root))
+    assert result.returncode == 0, result.stderr
+    return {memory["id"] for memory in memories_of(result)}
+
+
+def _ambiguous_1_0_0_rotation(root: Path) -> None:
+    """Give a schema-1.1 fixture vault a 1.0.0 rotation leftover that disagrees with it."""
+    storage = root / ".agentvault"
+    journal = storage / ".rotation-ambiguous"
+    journal.mkdir(mode=0o700)
+    shutil.copy2(storage / "context.db", journal / "old.db")
+    shutil.copy2(storage / "context.key", journal / "old.key")
+    sql(root, "DELETE FROM memory_tags WHERE memory_id = 'fixture-0005'")
+    sql(root, "DELETE FROM memories WHERE id = 'fixture-0005'")
+    with sqlite3.connect(journal / "old.db") as connection:
+        connection.execute("DELETE FROM memory_tags WHERE memory_id = 'fixture-0001'")
+        connection.execute("DELETE FROM memories WHERE id = 'fixture-0001'")
+    connection.close()
+    restrict_tree(journal)
+
+
+def _archive_without(tmp_path: Path, removed: tuple[str, ...]) -> tuple[Path, set[str]]:
+    source = copy_fixture("schema-1.1", tmp_path / "archive-source")
+    for memory_id in removed:
+        sql(source, "DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+        sql(source, "DELETE FROM memories WHERE id = ?", (memory_id,))
+    archive = tmp_path / "archive.zip"
+    result = run_cli("backup", str(archive), "--path", str(source))
+    assert result.returncode == 0, result.stderr
+    return archive, _ids(source)
+
+
+def test_restore_force_replaces_a_vault_with_unresolved_1_0_0_leftovers(tmp_path: Path) -> None:
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    _ambiguous_1_0_0_rotation(root)
+    refused = run_cli("fetch", str(root))
+    assert refused.returncode == 1 and "restore from a verified backup" in refused.stderr
+    archive, archive_ids = _archive_without(tmp_path, ("fixture-0001", "fixture-0002"))
+
+    result = run_cli("restore", str(archive), "--path", str(root), "--force")
+
+    assert result.returncode == 0, result.stderr
+    assert _ids(root) == archive_ids
+    assert run_cli("verify", str(root)).returncode == 0
+    storage = root / ".agentvault"
+    assert not list(storage.glob(".rotation-*"))
+    report = json.loads(result.stdout)
+    kept = Path(report["previous_vault_leftovers"])
+    assert kept.parent == storage / "backups"
+    assert (kept / ".rotation-ambiguous" / "old.db").is_file()
+    # A later write does not resurrect anything from the replaced vault.
+    assert run_cli("record", "after restore", "--path", str(root)).returncode == 0
+    assert archive_ids < _ids(root)
+
+
+def test_stale_1_0_0_leftovers_never_replace_a_current_vault(tmp_path: Path) -> None:
+    """Leftovers next to a schema 2.0 database predate it; they are moved aside, not installed."""
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    assert run_cli("record", "current", "--path", str(root)).returncode == 0
+    current = _ids(root)
+    legacy = copy_fixture("schema-1.1", tmp_path / "legacy")
+    journal = root / ".agentvault" / ".rotation-stale"
+    journal.mkdir(mode=0o700)
+    shutil.copy2(legacy / ".agentvault" / "context.db", journal / "old.db")
+    shutil.copy2(legacy / ".agentvault" / "context.key", journal / "old.key")
+    restrict_tree(journal)
+
+    result = run_cli("fetch", str(root))
+
+    assert result.returncode == 0, result.stderr
+    assert {memory["id"] for memory in memories_of(result)} == current
+    assert "1.0.0" in result.stderr
+    assert not journal.exists()
+    moved = list((root / ".agentvault" / "backups").glob("stale-1.0.0-*/.rotation-stale/old.db"))
+    assert len(moved) == 1
+    assert run_cli("verify", str(root)).returncode == 0
+
+
+def _rewrite_archive(archive: Path, change: Callable[[sqlite3.Connection], None]) -> None:
+    """Change the database inside an archive and keep its manifest consistent."""
+    work = archive.parent / "rewrite"
+    work.mkdir()
+    with zipfile.ZipFile(archive) as bundle:
+        bundle.extractall(work)
+    connection = sqlite3.connect(work / "context.db")
+    with connection:
+        change(connection)
+    connection.close()
+    manifest = json.loads((work / "manifest.json").read_text("utf-8"))
+    manifest["database_sha256"] = hashlib.sha256((work / "context.db").read_bytes()).hexdigest()
+    (work / "manifest.json").write_text(json.dumps(manifest), "utf-8")
+    archive.unlink()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for name in ("manifest.json", "context.db", "context.key"):
+            bundle.write(work / name, name)
+
+
+def test_restore_rebuilds_derived_data_before_switching(tmp_path: Path) -> None:
+    """An archive whose index disagrees with its payloads is restored with a correct index."""
+    source = tmp_path / "source"
+    source.mkdir()
+    assert run_cli("init", str(source)).returncode == 0
+    for text, kind in (("one", "decision"), ("two", "fact")):
+        recorded = run_cli("record", text, "--kind", kind, "--tag", "t", "--path", str(source))
+        assert recorded.returncode == 0, recorded.stderr
+    archive = tmp_path / "archive.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    _rewrite_archive(
+        archive,
+        lambda connection: (
+            connection.execute("UPDATE memories SET sort_key = '0000-00-00T00:00:00.000000Z'"),
+            connection.execute("UPDATE memories SET kind_token = 'stale'"),
+            connection.execute("DELETE FROM memory_tags"),
+        ),
+    )
+    target = tmp_path / "target"
+    target.mkdir()
+    assert run_cli("init", str(target)).returncode == 0
+    assert run_cli("record", "existing", "--path", str(target)).returncode == 0
+
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+
+    assert result.returncode == 0, result.stderr
+    assert run_cli("verify", str(target)).returncode == 0
+    assert _ids(target) == _ids(source)
+    decisions = memories_of(run_cli("fetch", str(target), "--kind", "decision", "--tag", "t"))
+    assert [memory["content"] for memory in decisions] == ["one"]
+
+
+def test_restore_that_fails_verification_leaves_the_vault_untouched(tmp_path: Path) -> None:
+    """Every check runs on the staged copy; a failure changes nothing in the vault.
+
+    (A guard rather than a reproduction: this particular damage was already
+    caught before the switch. The index case above is the one that was not.)
+    """
+    source = tmp_path / "source"
+    source.mkdir()
+    assert run_cli("init", str(source)).returncode == 0
+    assert run_cli("record", "one", "--path", str(source)).returncode == 0
+    archive = tmp_path / "archive.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    # A row whose timestamp column disagrees with the authenticated payload.
+    _rewrite_archive(
+        archive,
+        lambda connection: connection.execute(
+            "UPDATE memories SET created_at = '2000-01-01T00:00:00Z'"
+        ),
+    )
+    target = tmp_path / "target"
+    target.mkdir()
+    assert run_cli("init", str(target)).returncode == 0
+    assert run_cli("record", "existing", "--path", str(target)).returncode == 0
+    before = tree_digest(target / ".agentvault", only=("context.db", "context.key"))
+
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+
+    assert result.returncode == 1
+    assert "timestamp is inconsistent" in result.stderr
+    assert tree_digest(target / ".agentvault", only=("context.db", "context.key")) == before
+    assert not (target / ".agentvault" / "backups").exists() or not list(
+        (target / ".agentvault" / "backups").iterdir()
+    )

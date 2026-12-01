@@ -1,0 +1,54 @@
+# Agent-Vault website
+
+A static site with no client-side JavaScript, generated from the repository's
+own files so it cannot drift from them:
+
+| Source | Becomes |
+| --- | --- |
+| `docs/*.md`, `CHANGELOG.md` (copied into `content/` by `npm run sync`) | the documentation, security model and changelog pages |
+| `docs/cli-reference.md` (generated from the CLI's argument parser) | the CLI reference |
+| `content/record.json` (captured from the real CLI by `scripts/capture_record.py`) | the record view on the home page and the social card |
+
+The design brief is in [DESIGN.md](DESIGN.md).
+
+## Build
+
+Node 22.12 or newer:
+
+```bash
+npm ci
+npm run sync     # copy docs/ and CHANGELOG.md into content/
+npm run build    # write dist/
+npm run serve    # serve dist/ like Vercel (clean URLs, 404 status, vercel.json headers)
+```
+
+After changing the CLI, regenerate the captured record and images from the
+repository root (Python environment with Agent-Vault's dev extras):
+
+```bash
+python scripts/generate_cli_reference.py
+python web/scripts/capture_record.py
+cd web && npm run sync && node scripts/render-images.mjs
+```
+
+## Checks (run in CI)
+
+```bash
+npm run sync -- --check            # content/ matches docs/ and CHANGELOG.md
+npm run check:types                # TypeScript checking of the build and test scripts
+npm run build
+npm run lint                       # ESLint and html-validate on dist/
+npm run test:links                 # every internal link, anchor and asset
+npm run test:e2e                   # statuses, headers, console, overflow, axe WCAG 2.2 AA, keyboard
+npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05
+node tests/screenshots.mjs http://localhost:4173 screenshots   # 360/768/1024/1440, both themes
+```
+
+## Deployment
+
+Vercel project with root directory `web/`, framework preset "Other". `vercel.json`
+sets the build and install commands, the output directory, clean URLs, the
+security headers (CSP without scripts, HSTS, nosniff, referrer and permissions
+policies, frame denial) and an ignored-build rule that skips builds when nothing
+under `web/` changed. `SITE_URL` (or Vercel's `VERCEL_PROJECT_PRODUCTION_URL`)
+sets the canonical origin.

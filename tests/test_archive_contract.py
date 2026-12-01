@@ -1,0 +1,154 @@
+"""One archive contract for backup and restore (C5), streaming, and old archives."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import agent_vault.archive as archive_module
+from agent_vault.archive import MAX_MEMBER_BYTES, check_member, verify_archive
+from agent_vault.errors import LifecycleError
+from agent_vault.lifecycle import backup, restore
+from agent_vault.storage import add_memory, fetch_state
+from tests.conftest import make_memory
+from tests.helpers import IS_WINDOWS, cli_env, copy_fixture, fixture_archive, fixture_info, run_cli
+
+
+def test_member_limits_are_one_function_for_both_sides() -> None:
+    database = MAX_MEMBER_BYTES["context.db"]
+    check_member("context.db", database, database, zipfile.ZIP_STORED)
+    with pytest.raises(LifecycleError, match="larger than the supported"):
+        check_member("context.db", database + 1, database + 1, zipfile.ZIP_STORED)
+    with pytest.raises(LifecycleError, match="larger than the supported"):
+        check_member("context.key", 2048, 2048, zipfile.ZIP_STORED)
+    with pytest.raises(LifecycleError, match="compression"):
+        check_member("context.db", 10, 10, zipfile.ZIP_LZMA)
+    with pytest.raises(LifecycleError, match="unsafe member"):
+        check_member("context.db", 10, 0, zipfile.ZIP_STORED)
+    with pytest.raises(LifecycleError, match="compression ratio"):
+        check_member("context.db", 1001, 1, zipfile.ZIP_DEFLATED)
+    with pytest.raises(LifecycleError, match="unexpected"):
+        check_member("other", 1, 1, zipfile.ZIP_STORED)
+    # 1.0.0 allowed members up to 100 MiB on restore but wrote any size.
+    assert database >= 4 * 1024**3
+
+
+def test_backup_refuses_a_database_that_restore_would_refuse(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """C5: never publish an archive the reader would reject."""
+    add_memory(project, make_memory(content="x" * 50_000))
+    monkeypatch.setitem(MAX_MEMBER_BYTES, "context.db", 16 * 1024)
+    archive = tmp_path / "too-big.zip"
+    with pytest.raises(LifecycleError, match="larger than the supported"):
+        backup(project, archive)
+    assert not archive.exists()
+    assert not [path for path in tmp_path.iterdir() if path.name.startswith(".too-big")]
+
+
+def test_writer_falls_back_to_stored_members_when_compression_ratio_would_be_refused(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_memory(project, make_memory(content="y" * 20_000))
+    monkeypatch.setattr(archive_module, "MAX_COMPRESSION_RATIO", 2)
+    archive = tmp_path / "stored.zip"
+    backup(project, archive)
+    with zipfile.ZipFile(archive) as bundle:
+        assert bundle.getinfo("context.db").compress_type == zipfile.ZIP_STORED
+    restored = tmp_path / "restored"
+    restore(restored, archive)
+    assert fetch_state(restored).memories[0].content == "y" * 20_000
+
+
+def test_published_archives_pass_the_restore_checks(project: Path, tmp_path: Path) -> None:
+    add_memory(project, make_memory())
+    archive = tmp_path / "vault.zip"
+    backup(project, archive)
+    manifest = verify_archive(archive)
+    assert manifest["version"] == "2" and manifest["memory_count"] == 1
+    assert manifest["database_size"] > 0 and len(manifest["key_id"]) == 32
+
+
+def test_restore_streams_members_instead_of_reading_them_whole(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_memory(project, make_memory())
+    archive = tmp_path / "vault.zip"
+    backup(project, archive)
+    real_read = zipfile.ZipFile.read
+
+    def guarded_read(self: zipfile.ZipFile, name: object, pwd: object = None) -> bytes:
+        member = name if isinstance(name, str) else name.filename  # type: ignore[attr-defined]
+        assert member == "manifest.json", f"{member} must be streamed, not read whole"
+        return real_read(self, name, pwd)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", guarded_read)
+    restore(tmp_path / "restored", archive)
+
+
+def test_format_1_archive_from_1_0_0_restores_and_is_migrated(tmp_path: Path) -> None:
+    """Archives written by 1.0.0 stay restorable."""
+    archive = fixture_archive("backup-v1", tmp_path / "from-1.0.0.zip")
+    target = tmp_path / "restored"
+    result = run_cli("restore", str(archive), "--path", str(target))
+    assert result.returncode == 0, result.stderr
+    fetched = json.loads(run_cli("fetch", str(target)).stdout)
+    expected = fixture_info("backup-v1")["fetch"]
+    assert fetched["memories"] == expected["memories"]
+    assert fetched["project"]["project_id"] == expected["project"]["project_id"]
+    assert fetched["project"]["root_path"] == str(target.resolve())
+    status = json.loads(run_cli("status", str(target)).stdout)
+    assert status["schema_version"] == "2.0"
+
+
+def test_restore_into_a_new_directory_records_the_new_path(tmp_path: Path) -> None:
+    """M5: 1.0.0 kept reporting the source project's path after a restore."""
+    source = copy_fixture("schema-1.1", tmp_path / "source")
+    archive = tmp_path / "vault.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    assert run_cli("restore", str(archive), "--path", str(target)).returncode == 0
+    project = json.loads(run_cli("fetch", str(target)).stdout)["project"]
+    assert project["root_path"] == str(target.resolve())
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(IS_WINDOWS, reason="RSS measurement uses the POSIX resource module")
+def test_a_backup_larger_than_100_mib_round_trips(tmp_path: Path) -> None:
+    """C5: 1.0.0 wrote a 125 MB backup and then refused to restore it."""
+    import resource
+
+    root = tmp_path / "large"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    content = tmp_path / "memory.txt"
+    block = os.urandom(400_000).hex()  # 800 KB of incompressible text
+    content.write_text(block)
+    for _ in range(120):
+        result = run_cli("record", "--file", str(content), "--path", str(root))
+        assert result.returncode == 0, result.stderr
+    database = root / ".agentvault" / "context.db"
+    assert database.stat().st_size > 100 * 1024 * 1024
+    archive = tmp_path / "large.zip"
+    assert run_cli("backup", str(archive), "--path", str(root)).returncode == 0
+    before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    target = tmp_path / "restored"
+    restored = subprocess.run(
+        [sys.executable, "-m", "agent_vault", "restore", str(archive), "--path", str(target)],
+        env=cli_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert restored.returncode == 0, restored.stderr
+    assert json.loads(restored.stdout)["memory_count"] == 120
+    peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    if sys.platform != "darwin" and os.environ.get("AGENT_VAULT_TEST_SRC") is None:
+        assert max(peak_kib, before) < 160 * 1024, f"restore peaked at {peak_kib} KiB"

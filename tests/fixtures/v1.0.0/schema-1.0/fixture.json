@@ -1,0 +1,50 @@
+{
+  "case": "schema-1.0",
+  "generated_by": "agent-vault 1.0.0",
+  "description": "Legacy internal schema 1.0 (no metadata table, no keyed indexes).",
+  "schema_version": "1.0",
+  "memories": [
+    {
+      "id": "fixture-0001",
+      "kind": "decision",
+      "content": "Use SQLite for the local memory store.",
+      "tags": [
+        "storage",
+        "architecture"
+      ],
+      "source": "design.md",
+      "sensitivity": "normal",
+      "created_at": "2026-08-20T09:00:00Z"
+    },
+    {
+      "id": "fixture-0002",
+      "kind": "fact",
+      "content": "Multiline\ncontent with tabs\tand unicode: 第一行 ✓ émoji-free",
+      "tags": [
+        "unicode-✓",
+        "fact"
+      ],
+      "source": null,
+      "sensitivity": "private",
+      "created_at": "2026-08-21T10:30:00Z"
+    },
+    {
+      "id": "fixture-0003",
+      "kind": "constraint",
+      "content": "The service must remain offline-capable.",
+      "tags": [
+        "architecture"
+      ],
+      "source": "planning.md",
+      "sensitivity": "secret",
+      "created_at": "2026-08-21T10:30:00Z"
+    }
+  ],
+  "project_name": "Legacy Fixture",
+  "files": [
+    ".agentvault/context.db",
+    ".agentvault/context.db-shm",
+    ".agentvault/context.db-wal",
+    ".agentvault/context.key"
+  ]
+}

@@ -1,0 +1,178 @@
+"""Concurrency and crash-recovery protocol (defects C1, C2, H1, H5, M3).
+
+These tests drive the public CLI in subprocesses against authentic on-disk
+states captured from the 1.0.0 release (see tests/fixtures/v1.0.0).
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from tests.helpers import (
+    copy_fixture,
+    fixture_info,
+    hold_vault_lock,
+    memories_of,
+    run_cli,
+    tree_digest,
+)
+
+ROTATION_CRASHES = [
+    "rotation-crash-1",
+    "rotation-crash-2",
+    "rotation-crash-3",
+    "rotation-crash-4",
+    "rotation-crash-5",
+    "rotation-crash-6",
+    "rotation-crash-7",
+    "rotation-crash-truncated-old-db",
+]
+
+VAULT_FILES = ("context.db", "context.key", "context.db-wal", "old.db", "new.db", "live.db")
+
+
+@pytest.mark.parametrize("command", ["fetch", "status", "verify"])
+def test_readers_never_modify_a_vault_while_another_process_holds_the_lock(
+    tmp_path: Path, command: str
+) -> None:
+    """C1: a reader must wait for the lock instead of 'recovering' a live rotation."""
+    root = copy_fixture("rotation-crash-truncated-old-db", tmp_path / "project")
+    storage = root / ".agentvault"
+    before = tree_digest(storage, only=VAULT_FILES)
+    with hold_vault_lock(storage, exclusive=True):
+        result = run_cli(command, str(root), env={"AGENT_VAULT_LOCK_TIMEOUT": "1"})
+        during = tree_digest(storage, only=VAULT_FILES)
+    assert during == before
+    assert result.returncode == 1
+    assert "busy" in result.stderr.lower()
+
+
+@pytest.mark.parametrize("command", ["record", "rotate-key", "migrate", "restore"])
+def test_writers_wait_for_the_lock_and_change_nothing(tmp_path: Path, command: str) -> None:
+    """C1/H1/H5: mutating commands, including restore --force, must hold the lock."""
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    archive = tmp_path / "backup.zip"
+    if command == "restore":
+        source = copy_fixture("schema-1.1", tmp_path / "source")
+        assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    storage = root / ".agentvault"
+    before = tree_digest(storage, only=VAULT_FILES)
+    args = {
+        "record": ("record", "blocked", "--path", str(root)),
+        "rotate-key": ("rotate-key", str(root)),
+        "migrate": ("migrate", str(root)),
+        "restore": ("restore", str(archive), "--path", str(root), "--force"),
+    }[command]
+    with hold_vault_lock(storage, exclusive=False):
+        result = run_cli(*args, env={"AGENT_VAULT_LOCK_TIMEOUT": "1"})
+        during = tree_digest(storage, only=VAULT_FILES)
+    assert during == before
+    assert result.returncode == 1
+    assert "busy" in result.stderr.lower()
+
+
+def _logical_state(database: Path) -> tuple[object, ...]:
+    connection = sqlite3.connect(database)
+    try:
+        tables = sorted(row[0] for row in connection.execute("SELECT name FROM sqlite_master"))
+        rows = connection.execute(
+            "SELECT id, created_at, payload FROM memories ORDER BY id"
+        ).fetchall()
+        version = (
+            connection.execute("SELECT value FROM metadata WHERE key = 'schema_version'").fetchone()
+            if "metadata" in tables
+            else None
+        )
+    finally:
+        connection.close()
+    return tables, rows, version
+
+
+@pytest.mark.parametrize("case", ["schema-1.0", "schema-1.1"])
+def test_fetch_on_legacy_schema_never_migrates(tmp_path: Path, case: str) -> None:
+    """H5: reads must not run a migration (a write transaction) on the read path.
+
+    The schema-1.0 fixture carries a hot WAL that SQLite itself folds into the
+    database file when the last connection closes, so for it the logical
+    content (tables, rows, version) is compared; the schema-1.1 fixture has no
+    WAL and must stay byte-for-byte identical.
+    """
+    root = copy_fixture(case, tmp_path / "project")
+    storage = root / ".agentvault"
+    info = fixture_info(case)
+    expected_ids = sorted(
+        m["id"] for m in info.get("memories", info.get("fetch", {}).get("memories", []))
+    )
+    before_bytes = tree_digest(storage, only=("context.db", "context.key"))
+    before_state = _logical_state(storage / "context.db")
+    result = run_cli("fetch", str(root))
+    assert sorted(m["id"] for m in memories_of(result)) == expected_ids
+    assert _logical_state(storage / "context.db") == before_state
+    if case == "schema-1.1":
+        assert tree_digest(storage, only=("context.db", "context.key")) == before_bytes
+
+
+@pytest.mark.parametrize("case", ROTATION_CRASHES)
+def test_interrupted_1_0_0_rotation_recovers_to_a_complete_vault(tmp_path: Path, case: str) -> None:
+    """C2/M3: every state a killed 1.0.0 rotate-key can leave must recover losslessly."""
+    root = copy_fixture(case, tmp_path / "project")
+    expected = fixture_info(case)["fetch_before_rotation"]
+    first = run_cli("fetch", str(root))
+    assert memories_of(first) == expected["memories"]
+    again = run_cli("fetch", str(root))
+    assert memories_of(again) == expected["memories"]
+    assert not list((root / ".agentvault").glob(".rotation-*"))
+    verified = run_cli("verify", str(root))
+    if verified.returncode != 0:
+        # When 1.0.0 got as far as swapping in the re-encrypted database, the
+        # recovered vault inherits 1.0.0's stale search tokens (defect N1):
+        # verify must say so and point at the repair.
+        assert "search index" in verified.stderr and "verify --repair" in verified.stderr
+        repaired = run_cli("verify", str(root), "--repair")
+        assert repaired.returncode == 0, repaired.stderr
+        verified = run_cli("verify", str(root))
+    assert verified.returncode == 0, verified.stderr
+    assert json.loads(verified.stdout)["memory_count"] == len(expected["memories"])
+    decisions = [m for m in expected["memories"] if m["kind"] == "decision"]
+    assert memories_of(run_cli("fetch", str(root), "--kind", "decision")) == decisions
+
+
+def test_truncated_rotation_copy_cannot_replace_a_healthy_database(tmp_path: Path) -> None:
+    """C2: a partial old.db must never be trusted over the live database."""
+    root = copy_fixture("rotation-crash-truncated-old-db", tmp_path / "project")
+    live = root / ".agentvault" / "context.db"
+    size_before = live.stat().st_size
+    result = run_cli("status", str(root))
+    assert result.returncode == 0, result.stderr
+    assert live.stat().st_size == size_before
+
+
+def test_interrupted_1_0_0_restore_is_reported_and_init_refuses(tmp_path: Path) -> None:
+    """H1: with the data only in .agentvault.previous-*, init must not create a new vault."""
+    root = copy_fixture("restore-crash", tmp_path / "project")
+    status = run_cli("status", str(root))
+    assert status.returncode == 0, status.stderr
+    report = json.loads(status.stdout)
+    assert report["initialized"] is False
+    assert report["interrupted_restore"]
+    init = run_cli("init", str(root))
+    assert init.returncode == 1
+    assert "interrupted" in init.stderr.lower()
+    assert not (root / ".agentvault").exists()
+
+
+def test_interrupted_1_0_0_restore_can_be_repaired(tmp_path: Path) -> None:
+    """H1: verify --repair puts the last known-good vault back."""
+    root = copy_fixture("restore-crash", tmp_path / "project")
+    expected = fixture_info("restore-crash")["fetch_before_restore"]
+    fetch = run_cli("fetch", str(root))
+    assert fetch.returncode == 1
+    assert "verify --repair" in fetch.stderr
+    repaired = run_cli("verify", str(root), "--repair")
+    assert repaired.returncode == 0, repaired.stderr
+    assert memories_of(run_cli("fetch", str(root))) == expected["memories"]
+    assert not list(root.glob(".agentvault.previous-*"))

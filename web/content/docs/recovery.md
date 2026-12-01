@@ -9,17 +9,23 @@ when something is left behind.
 After any interruption, the vault is either exactly as it was before the
 command or exactly as the command would have left it. Every memory that a
 `record` command acknowledged (by printing its JSON) is kept. Nothing needs to
-be repaired by hand: the next command finishes or discards whatever the
-interrupted one left.
+be repaired by hand: the next command that changes the vault finishes or
+discards whatever the interrupted one left inside it. The one exception is an
+interrupted `backup`: its private, Git-ignored temporary directories next to
+the archive (they hold a copy of the key) are removed by the next backup to
+the same path once they are ten minutes old, or you can delete them.
 
-The test suite checks this by killing a real `agent-vault` process at every
-point where it changes the disk (including just before each SQLite commit)
-for `init`, `record`, `forget`, `migrate`, `rotate-key`, `backup` and
-`restore`, and then checking the vault.
+The test suite checks this by killing a real `agent-vault` process, and
+separately interrupting it with Ctrl+C, at every named step where a change
+becomes durable (including just before and just after each SQLite commit) for
+`init`, `record`, `forget`, `migrate`, `rotate-key`, `backup`, `restore` and
+`verify --repair`, and then checking the vault. Clean-up steps between those
+points (deleting temporary files) are covered by targeted tests instead.
 
 For power loss, Agent-Vault flushes each file and directory change to disk
-(`fsync`; `F_FULLFSYNC` on macOS; SQLite with `synchronous = EXTRA`, which also syncs the directory after the journal is deleted) before any
-step that depends on it, so the same guarantee holds as long as the storage
+(`fsync`; `F_FULLFSYNC` on macOS; SQLite with `synchronous = EXTRA`, which also
+syncs the directory after the journal is deleted) before any step that depends
+on it, so the same guarantee holds as long as the storage
 device and file system honor flush requests. The tests simulate killed
 processes, not power cuts. On Windows, directory changes are not flushed
 separately (Windows cannot open a directory for flushing; NTFS journals them).

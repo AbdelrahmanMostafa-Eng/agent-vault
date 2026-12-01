@@ -37,7 +37,7 @@ from .crypto import derive_keys, generate_key, index_token, load_key, search_tok
 from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
 from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
 from .legacy import recover_restore
-from .locking import LOCK_FILENAME, VaultLock
+from .locking import VaultLock
 from .output import shell_command
 from .validation import (
     canonical_sort_key,
@@ -50,14 +50,17 @@ from .validation import (
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
+    PENDING_KEY_FILENAME,
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
+    STALE_AFTER_SECONDS,
     Session,
     VaultPaths,
     _session,
     automatic_backups,
     count_memories,
     decode_row,
+    discard_locked_dir,
     discard_root_temp_dir,
     display_id,
     encode_payload,
@@ -66,6 +69,7 @@ from .vault import (
     install_root_temp_dir,
     legacy_restore_leftovers,
     legacy_rotation_dirs,
+    make_locked_dir,
     make_root_temp_dir,
     migrate_database,
     migrate_locked,
@@ -76,6 +80,7 @@ from .vault import (
     read_project,
     recover,
     refuse_legacy_leftovers,
+    remove_if_abandoned,
     resolve_key,
     root_temp_dirs,
     stored_key_id,
@@ -313,39 +318,16 @@ def _remove_stale_root_temporaries(root: Path) -> list[str]:
 
     They never hold the only copy of anything: a killed init held a new,
     empty vault, and a killed restore a copy of its archive. Only directories
-    untouched for ten minutes are removed, so a running init is not disturbed.
+    untouched for ten minutes and not locked by a running command are removed.
     """
     removed = []
     for directory in root_temp_dirs(root):
         try:
-            if fs.is_link(directory) or not _stale(directory):
-                continue
-            abandoned = True
-            if (directory / LOCK_FILENAME).exists():
-                # A build in progress holds this lock (see make_root_temp_dir) and
-                # refreshes the file's time before letting go of it.
-                lock = VaultLock(directory, exclusive=True, timeout=0)
-                try:
-                    lock.acquire()
-                except AgentVaultError:
-                    continue
-                try:
-                    abandoned = _stale(directory)
-                finally:
-                    lock.release()
-            if abandoned:
-                fs.remove_tree(directory)
+            if remove_if_abandoned(directory):
                 removed.append(directory.name)
         except OSError:
             continue
     return removed
-
-
-def _stale(directory: Path) -> bool:
-    """Untouched for ten minutes: judged by the lock file if there is one, else the directory."""
-    marker = directory / LOCK_FILENAME
-    target = marker if marker.exists() else directory
-    return time.time() - target.lstat().st_mtime >= _STALE_AFTER_SECONDS
 
 
 def _repair(root: Path) -> dict[str, Any]:
@@ -427,6 +409,13 @@ def _refuse_vault_destination(part: str) -> LifecycleError:
     )
 
 
+def _looks_like_vault(directory: Path) -> bool:
+    has_key = any(
+        os.path.lexists(directory / name) for name in (KEY_FILENAME, PENDING_KEY_FILENAME)
+    )
+    return has_key and os.path.lexists(directory / DATABASE_FILENAME)
+
+
 def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     """Refuse destinations inside any vault directory, however they are spelled."""
     candidate = Path(archive).expanduser()
@@ -440,6 +429,12 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     for ancestor in (resolved.parent, *resolved.parent.parents):
         if ancestor.exists() and fs.same_file(ancestor, paths.storage):
             raise _refuse_vault_destination(ancestor.name)
+    # Another project's vault can be reached under any name (a bind mount, a
+    # network share), so a folder that holds a vault's database and key is
+    # refused as well.
+    for ancestor in (resolved.parent, *resolved.parent.parents):
+        if _looks_like_vault(ancestor):
+            raise _refuse_vault_destination(ancestor.name or str(ancestor))
     if os.path.lexists(resolved):
         info = os.stat(resolved)
         if info.st_nlink > 1:
@@ -453,31 +448,25 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     return resolved
 
 
-_STALE_AFTER_SECONDS = 600
-
-
 def _remove_stale_backup_temporaries(destination: Path) -> None:
     """Delete what a killed backup to the same destination left behind.
 
     A temporary archive contains the key, so it must not linger. Only names
-    that this module creates for this destination, older than ten minutes
-    (so a concurrent backup to the same path is not disturbed), are removed.
+    that this module creates for this destination are considered, and only
+    when they are ten minutes old and no running backup holds their lock.
     """
     pattern = re.compile(
         rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[A-Za-z0-9_]+)"
     )
-    now = time.time()
     for entry in destination.parent.iterdir():
         if not pattern.fullmatch(entry.name) or fs.is_link(entry):
             continue
         try:
-            if now - entry.lstat().st_mtime < _STALE_AFTER_SECONDS:
-                continue
             if entry.is_dir():
-                fs.remove_tree(entry)
-            else:
-                entry.unlink()
-        except OSError:
+                remove_if_abandoned(entry)
+            elif time.time() - entry.lstat().st_mtime >= STALE_AFTER_SECONDS:
+                entry.unlink()  # a temporary archive file written by an earlier release
+        except (OSError, AgentVaultError):
             continue
 
 
@@ -494,10 +483,10 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
     with open_vault(paths, write=False) as session:
         _remove_stale_backup_temporaries(destination)
         checked = check_session(session, strict_index=False)
-        scratch = destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
-        fs.make_private_dir(scratch)
+        scratch = make_locked_dir(
+            destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
+        )
         try:
-            fs.ensure_self_ignoring(scratch)
             snapshot = scratch / DATABASE_FILENAME
             snapshot_database(paths.db, snapshot)
             fs.durable_step("backup.snapshot-written")
@@ -506,7 +495,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         except (OSError, sqlite3.Error) as exc:
             raise LifecycleError("Unable to create backup archive") from exc
         finally:
-            fs.remove_tree(scratch)
+            discard_locked_dir(scratch)
     result: dict[str, Any] = {
         "status": "backed-up",
         "archive": str(destination),

@@ -111,7 +111,9 @@ These were found by independent reviews of the new code before release.
   automatic backup left in `backups/` (it holds the key).
 - Ctrl+C while a backup archive is being written is reported as an interrupt;
   its message no longer claims that nothing changed.
-- Reading works on a read-only file system or a read-only copy of a vault.
+- Reading works on a read-only file system, using a read-only lock file. A vault
+  that has no lock file yet (the oldest 1.0.0 vaults) is refused there with a
+  message saying how to read it, because reading without the lock is not safe.
 - Error messages escape newlines and tabs, and suggested repair commands quote
   the path.
 - A `..` after a symlink no longer skips the check of who owns that symlink.
@@ -130,9 +132,16 @@ These were found by independent reviews of the new code before release.
   PowerShell, or leave it out when no quoting is safe.
 - New timestamps are parsed the same way on Python 3.10 and later versions.
 - The parent-directory link check follows links the way the system does.
-- A read-only copy of a vault without a lock file can be read.
 - A 1.0.0-format vault whose search index 1.0.0 left stale can still be backed
   up before it is upgraded; the stale index is reported as a warning.
+- Deleting a temporary directory removes its `.gitignore` last, so an
+  interruption never leaves a key or a database copy visible to Git.
+- A folder that holds another vault's database and key is refused as a backup
+  destination whatever it is called (a bind mount or network share).
+- Two backups to the same path no longer remove each other's working
+  directories: directories in use are locked, and only stale, unlocked ones
+  are removed.
+- Timestamps must use ASCII digits.
 
 ### Added
 

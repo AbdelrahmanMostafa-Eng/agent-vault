@@ -333,6 +333,10 @@ def _check_storage(paths: VaultPaths) -> None:
         return
     leftovers = legacy_restore_leftovers(paths.root)
     if leftovers:
+        try:
+            ignore_legacy_restore_leftovers(paths.root)  # they hold a key
+        except (AgentVaultError, OSError):
+            pass  # best effort; the repair below makes them ignored too
         names = ", ".join(path.name for path in leftovers)
         repair = shell_command("agent-vault", "verify", "--repair", str(paths.root))
         raise RecoveryRequiredError(
@@ -705,26 +709,30 @@ def new_project(root: Path, name: str | None) -> dict[str, str]:
     }
 
 
-# Locks held on temporary directories this process is still building, so that
-# `verify --repair` in another process never removes one that is in use.
+# Locks held on temporary directories this process is still using, so that a
+# cleanup in another process never removes one that is in use.
 _BUILDING: dict[Path, VaultLock] = {}
+STALE_AFTER_SECONDS = 600
+
+
+def make_locked_dir(path: Path) -> Path:
+    """Create a private, Git-ignored directory whose lock this process holds.
+
+    The lock is held until the directory is installed, released or discarded;
+    that is how cleanup tells a killed command's leftovers from a slow one.
+    """
+    fs.make_private_dir(path)
+    fs.ensure_self_ignoring(path)
+    fs.write_new_file(path / LOCK_FILENAME, b"")
+    lock = VaultLock(path, exclusive=True, timeout=0)
+    lock.acquire()
+    _BUILDING[path] = lock
+    return path
 
 
 def make_root_temp_dir(root: Path) -> Path:
-    """Create a private, Git-ignored directory next to where the vault will live.
-
-    The directory's lock file is held exclusively until the directory is
-    installed or discarded; that is how cleanup tells a killed build from a
-    slow one.
-    """
-    temporary = root / f"{ROOT_TEMP_PREFIX}{uuid.uuid4().hex}"
-    fs.make_private_dir(temporary)
-    fs.ensure_self_ignoring(temporary)
-    fs.write_new_file(temporary / LOCK_FILENAME, b"")
-    lock = VaultLock(temporary, exclusive=True, timeout=0)
-    lock.acquire()
-    _BUILDING[temporary] = lock
-    return temporary
+    """A locked temporary directory next to where the vault will live."""
+    return make_locked_dir(root / f"{ROOT_TEMP_PREFIX}{uuid.uuid4().hex}")
 
 
 def _stop_building(temporary: Path) -> None:
@@ -732,15 +740,48 @@ def _stop_building(temporary: Path) -> None:
     if lock is not None:
         # Refresh the lock file's time first: cleanup re-checks it after taking
         # the lock, so it cannot mistake this directory for an abandoned one.
-        os.utime(temporary / LOCK_FILENAME)
+        try:
+            os.utime(temporary / LOCK_FILENAME)
+        except FileNotFoundError:
+            pass
         lock.release()
 
 
-def discard_root_temp_dir(temporary: Path) -> None:
-    """Release and delete a temporary directory that was not installed."""
+def discard_locked_dir(temporary: Path) -> None:
+    """Release and delete a locked temporary directory."""
     _stop_building(temporary)
     if temporary.exists():
         fs.remove_tree(temporary)
+
+
+discard_root_temp_dir = discard_locked_dir
+
+
+def stale_dir(directory: Path) -> bool:
+    """Untouched for ten minutes: judged by the lock file if there is one, else the directory."""
+    marker = directory / LOCK_FILENAME
+    target = marker if marker.exists() else directory
+    return time.time() - target.lstat().st_mtime >= STALE_AFTER_SECONDS
+
+
+def remove_if_abandoned(directory: Path) -> bool:
+    """Delete a temporary directory if it is stale and no process holds its lock."""
+    if fs.is_link(directory) or not directory.is_dir() or not stale_dir(directory):
+        return False
+    if (directory / LOCK_FILENAME).exists():
+        lock = VaultLock(directory, exclusive=True, timeout=0)
+        try:
+            lock.acquire()
+        except AgentVaultError:
+            return False
+        try:
+            abandoned = stale_dir(directory)
+        finally:
+            lock.release()
+        if not abandoned:
+            return False
+    fs.remove_tree(directory)
+    return True
 
 
 def install_root_temp_dir(temporary: Path, paths: VaultPaths) -> None:

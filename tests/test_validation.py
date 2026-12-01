@@ -284,3 +284,16 @@ def test_an_untrusted_link_behind_a_trusted_one_is_found(
     loop.symlink_to(loop, target_is_directory=True)
     with pytest.raises(ValidationError):
         normalize_root(loop / "proj")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "\u0662\u0660\u0662\u0666-\u0660\u0661-\u0660\u0661T00:00:00Z",  # Arabic-Indic
+        "2026-01-01T\uff10\uff10:00:00Z",  # full-width digits
+    ],
+)
+def test_timestamps_use_ascii_digits_only(value: str) -> None:
+    """Other scripts' digits are not ISO-8601, and other tools would not read them."""
+    with pytest.raises(ValidationError, match="ISO-8601"):
+        validate_timestamp(value)

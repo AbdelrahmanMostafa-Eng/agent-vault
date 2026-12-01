@@ -264,11 +264,21 @@ def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
 
 
 def remove_tree(path: Path) -> None:
-    """Delete a directory tree without following links inside it."""
-    if is_link(path):
+    """Delete a directory tree without following links inside it.
+
+    Each directory's ``.gitignore`` is deleted last, so an interruption never
+    leaves a key, an archive or a database copy in a directory that Git has
+    stopped ignoring.
+    """
+    if is_link(path) or not path.is_dir():
         path.unlink()
         return
-    shutil.rmtree(path)
+    for entry in sorted(path.iterdir(), key=lambda entry: entry.name == GITIGNORE_NAME):
+        if entry.is_dir() and not is_link(entry):
+            remove_tree(entry)
+        else:
+            entry.unlink()
+    path.rmdir()
 
 
 def ensure_self_ignoring(directory: Path) -> bool:

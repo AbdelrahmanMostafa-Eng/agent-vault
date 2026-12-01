@@ -539,10 +539,15 @@ def test_reading_works_when_the_vault_is_not_writable(project: Path) -> None:
             path.chmod(0o600)
 
 
-def test_a_read_only_copy_without_a_lock_file_can_be_read(
+def test_a_read_only_vault_without_a_lock_file_is_refused_clearly(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Agent-Vault 1.0.0's oldest vaults have no lock file; on a read-only copy none can be made."""
+    """Agent-Vault 1.0.0's oldest vaults have no lock file; on a read-only mount none can be made.
+
+    Reading without the lock was allowed for a while, on the theory that a
+    read-only file system has no writers; a read-only bind mount of a vault
+    that is writable elsewhere disproves that. The refusal says what to do.
+    """
     import errno
 
     import agent_vault.locking as locking
@@ -556,7 +561,8 @@ def test_a_read_only_copy_without_a_lock_file_can_be_read(
         return real_open(path, flags, *args)  # type: ignore[arg-type]
 
     monkeypatch.setattr(locking.os, "open", read_only_open)
-    assert fetch_state(project).project["root_path"] == str(project)
+    with pytest.raises(RepositoryError, match="no lock file.*read-only"):
+        fetch_state(project)
 
     def no_permission(path: object, flags: int, *args: object) -> int:
         if flags & os.O_CREAT:
@@ -564,5 +570,5 @@ def test_a_read_only_copy_without_a_lock_file_can_be_read(
         return real_open(path, flags, *args)  # type: ignore[arg-type]
 
     monkeypatch.setattr(locking.os, "open", no_permission)
-    with pytest.raises(RepositoryError, match="create the Agent-Vault operation lock"):
+    with pytest.raises(RepositoryError, match="no lock file.*permission denied"):
         fetch_state(project)

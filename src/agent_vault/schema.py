@@ -18,7 +18,7 @@ CURRENT_VERSION: Version = (2, 0)
 LEGACY_VERSIONS: frozenset[Version] = frozenset({(1, 0), (1, 1)})
 SUPPORTED_VERSIONS: frozenset[Version] = LEGACY_VERSIONS | {CURRENT_VERSION}
 
-_VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})")
+_VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})", re.ASCII)
 
 CURRENT_DDL = """
 CREATE TABLE metadata (

@@ -51,7 +51,9 @@ from .vault import (
     VaultPaths,
     decode_legacy_row,
     decode_row,
+    discard_locked_dir,
     legacy_rows,
+    make_locked_dir,
     read_project,
     stored_key_id,
 )
@@ -422,10 +424,10 @@ def _publish(
     # The unfinished archive holds the key. It is written inside a private
     # directory that ignores itself in Git, so a killed backup leaves nothing
     # that `git add` would pick up; the next backup or writer removes it.
-    workspace = fs.temporary_sibling(destination)
-    fs.make_private_dir(workspace)
+    # The directory is locked while in use, so a concurrent backup to the
+    # same path does not mistake it for a killed one's leftovers.
+    workspace = make_locked_dir(fs.temporary_sibling(destination))
     try:
-        fs.ensure_self_ignoring(workspace)
         temporary = workspace / destination.name
         _write_zip(temporary, snapshot, master, manifest, compression)
         fs.durable_step("backup.archive-written")
@@ -435,7 +437,7 @@ def _publish(
         fs.replace_durably(temporary, destination)
         fs.durable_step("backup.published")
     finally:
-        fs.remove_tree(workspace)
+        discard_locked_dir(workspace)
 
 
 def write_archive(

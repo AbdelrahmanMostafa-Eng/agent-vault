@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from types import TracebackType
 
-from .errors import RepositoryError, VaultBusyError, storage_error
+from .errors import RepositoryError, VaultBusyError, describe_os_error, storage_error
 from .fs import reject_link
 
 LOCK_FILENAME = ".operation.lock"
@@ -140,9 +140,6 @@ class VaultLock:
         self.exclusive = exclusive
         self.timeout = lock_timeout() if timeout is None else timeout
         self._fd: int | None = None
-        # True while "holding" a shared lock on a read-only file system with no
-        # lock file: nothing can write there, so there is nothing to exclude.
-        self._unneeded = False
 
     def __enter__(self) -> VaultLock:
         self.acquire()
@@ -158,9 +155,9 @@ class VaultLock:
 
     @property
     def held(self) -> bool:
-        return self._fd is not None or self._unneeded
+        return self._fd is not None
 
-    def _open(self) -> int | None:
+    def _open(self) -> int:
         reject_link(self.path, "Agent-Vault operation lock")
         try:
             fd = os.open(self.path, _OPEN_FLAGS, 0o600)
@@ -177,10 +174,13 @@ class VaultLock:
             try:
                 fd = os.open(self.path, _READ_FLAGS)
             except FileNotFoundError as missing:
-                if exc.errno == errno.EROFS:
-                    return None  # read-only file system: no writer can exist
-                raise storage_error(
-                    "Unable to create the Agent-Vault operation lock", exc
+                # Without a lock file nothing can exclude writers, and a read-only
+                # mount does not prove there are none (another mount may be
+                # writable), so reading without the lock is refused.
+                raise RepositoryError(
+                    "This vault has no lock file and one cannot be created here "
+                    f"({describe_os_error(exc)}); open it once where it is writable, "
+                    "or read a writable copy"
                 ) from missing
             except OSError as retry:
                 raise storage_error(
@@ -206,9 +206,6 @@ class VaultLock:
         delay = 0.005
         while True:
             fd = self._open()
-            if fd is None:
-                self._unneeded = True
-                return
             try:
                 locked = _try_lock(fd, self.exclusive)
             except OSError as exc:
@@ -236,7 +233,6 @@ class VaultLock:
 
     def release(self) -> None:
         """Release the lock if held."""
-        self._unneeded = False
         fd, self._fd = self._fd, None
         if fd is None:
             return

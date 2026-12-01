@@ -1017,7 +1017,7 @@ def test_read_only_lock_fallback_failures(tmp_path: Path, monkeypatch: pytest.Mo
         raise FileNotFoundError(errno.ENOENT, "gone")
 
     monkeypatch.setattr(locking.os, "open", missing)
-    with pytest.raises(RepositoryError, match="create the Agent-Vault operation lock"):
+    with pytest.raises(RepositoryError, match="no lock file"):
         locking.VaultLock(storage, exclusive=False, timeout=0).acquire()
 
 

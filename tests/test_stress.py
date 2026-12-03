@@ -99,9 +99,11 @@ def test_readers_never_see_a_half_restored_vault(tmp_path: Path) -> None:
     fetches = _entries(fetch_logs)
     restores = _entries([restore_log])
     print(f"restore race: {len(restores)} restores, {len(fetches)} concurrent fetches")
-    assert len(fetches) >= 20 and len(restores) >= 3
-    assert all(entry["code"] == 0 for entry in restores), restores[:3]
+    # Results first: a burst of fast failures would otherwise show up only as
+    # an unexpected count.
+    failed = [entry for entry in restores + fetches if entry["code"] != 0]
+    assert not failed, failed[:3]
+    assert len(fetches) >= 20 and len(restores) >= 3, (len(fetches), len(restores))
     for entry in fetches:
-        assert entry["code"] == 0, entry
         assert set(entry["ids"]) in allowed, entry  # type: ignore[arg-type]
     assert run_cli("verify", str(root)).returncode == 0

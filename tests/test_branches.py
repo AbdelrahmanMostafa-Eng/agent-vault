@@ -1218,3 +1218,54 @@ def test_installing_retries_a_rename_that_windows_refuses_briefly(
     (tmp_path / "again").mkdir()
     with pytest.raises(PermissionError):
         vault_module._rename_directory(tmp_path / "again", tmp_path / "elsewhere")
+
+
+def test_removing_a_file_or_a_tree_deeper_than_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    single = tmp_path / "single"
+    single.write_bytes(b"x")
+    fs.remove_tree(single)
+    assert not single.exists()
+
+    monkeypatch.setattr(fs, "MAX_TREE_DEPTH", 2)
+    deep = tmp_path / "deep"
+    (deep / "a" / "b" / "c" / "d").mkdir(parents=True)
+    with pytest.raises(OSError) as refused:
+        fs.remove_tree(deep)
+    assert refused.value.errno == errno.ELOOP
+    assert (deep / "a" / "b" / "c" / "d").is_dir()
+
+
+def test_a_working_directory_that_cannot_be_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unsupported(self: VaultLock) -> None:
+        raise RepositoryError("Unable to acquire the Agent-Vault operation lock: not supported")
+
+    monkeypatch.setattr(locking_module.VaultLock, "acquire", unsupported)
+    with pytest.raises(RepositoryError, match="not supported"):
+        vault_module.make_locked_dir(tmp_path / "required")
+    optional = vault_module.make_locked_dir(tmp_path / "optional", lock_required=False)
+    assert optional == tmp_path / "optional"
+    assert (optional / fs.GITIGNORE_NAME).is_file()
+    assert optional not in vault_module._BUILDING
+
+
+def test_leftovers_that_cannot_be_made_ignored_are_still_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    leftover = root / f"{vault_module.LEGACY_PREVIOUS_PREFIX}1"
+    leftover.mkdir()
+
+    def read_only(directory: Path) -> bool:
+        raise OSError(errno.EROFS, "read-only file system")
+
+    monkeypatch.setattr(fs, "ensure_self_ignoring", read_only)
+    result = status(root)
+    assert result["interrupted_restore"] == [leftover.name]
+    assert "verify" in result["repair"]
+    with pytest.raises(RecoveryRequiredError, match="interrupted restore"):
+        vault_module.refuse_legacy_leftovers(root)

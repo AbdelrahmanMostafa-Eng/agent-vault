@@ -294,9 +294,13 @@ def remove_tree(path: Path) -> None:
         return
     if sys.platform == "win32":  # pragma: windows-only
         _remove_tree_by_path(path, 0)
-        return
-    parent = os.open(path.parent, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))  # pragma: posix-only
-    try:  # pragma: posix-only
+    else:  # pragma: posix-only
+        _remove_tree_below(path)
+
+
+def _remove_tree_below(path: Path) -> None:  # pragma: posix-only
+    parent = os.open(path.parent, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    try:
         _remove_tree_at(parent, path.name, 0)
     finally:
         os.close(parent)

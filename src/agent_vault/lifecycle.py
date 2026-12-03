@@ -414,9 +414,14 @@ def _refuse_vault_destination(part: str) -> LifecycleError:
     )
 
 
+# Compared case-insensitively: on a case-insensitive file system (macOS, Windows,
+# most network shares) "Context.Key" is the vault's key.
 _VAULT_FILE_NAMES = frozenset(
-    {DATABASE_FILENAME, KEY_FILENAME, PENDING_KEY_FILENAME, LOCK_FILENAME}
-    | {f"{DATABASE_FILENAME}{suffix}" for suffix in SIDECAR_SUFFIXES}
+    name.casefold()
+    for name in (
+        {DATABASE_FILENAME, KEY_FILENAME, PENDING_KEY_FILENAME, LOCK_FILENAME}
+        | {f"{DATABASE_FILENAME}{suffix}" for suffix in SIDECAR_SUFFIXES}
+    )
 )
 
 
@@ -425,6 +430,15 @@ def _looks_like_vault(directory: Path) -> bool:
         os.path.lexists(directory / name) for name in (KEY_FILENAME, PENDING_KEY_FILENAME)
     )
     return has_key and os.path.lexists(directory / DATABASE_FILENAME)
+
+
+def _is_vault_directory(directory: Path) -> bool:
+    """A vault's own directory under any name: its database, its key and its lock file.
+
+    An extracted backup holds a database and a key but no lock file, so a new
+    archive may still be written beside it.
+    """
+    return _looks_like_vault(directory) and os.path.lexists(directory / LOCK_FILENAME)
 
 
 def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
@@ -437,14 +451,17 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
             folded = part.casefold()
             if folded == ".agentvault" or folded.startswith(".agentvault."):
                 raise _refuse_vault_destination(part)
+    # Another project's vault can be reached under any name (a bind mount, a
+    # network share): refuse anything inside a directory that is a vault, and
+    # never replace a database, key or lock file in a folder that holds a
+    # database and a key (an extracted backup, say). Writing a new archive
+    # beside an extracted backup replaces nothing and stays allowed.
     for ancestor in (resolved.parent, *resolved.parent.parents):
         if ancestor.exists() and fs.same_file(ancestor, paths.storage):
             raise _refuse_vault_destination(ancestor.name)
-    # Another project's vault can be reached under any name (a bind mount, a
-    # network share): never replace a database, key or lock file in a folder
-    # that holds a vault's database and key. (Writing a new archive next to
-    # such files, for example beside an extracted backup, replaces nothing.)
-    if resolved.name in _VAULT_FILE_NAMES and _looks_like_vault(resolved.parent):
+        if _is_vault_directory(ancestor):
+            raise _refuse_vault_destination(ancestor.name or str(ancestor))
+    if resolved.name.casefold() in _VAULT_FILE_NAMES and _looks_like_vault(resolved.parent):
         raise _refuse_vault_destination(resolved.parent.name or str(resolved.parent))
     if os.path.lexists(resolved):
         info = os.stat(resolved)
@@ -467,7 +484,7 @@ def _remove_stale_backup_temporaries(destination: Path) -> None:
     when they are ten minutes old and no running backup holds their lock.
     """
     pattern = re.compile(
-        rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[A-Za-z0-9_]+)"
+        rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[0-9a-f]{{32}})"
     )
     for entry in destination.parent.iterdir():
         if not pattern.fullmatch(entry.name) or fs.is_link(entry):
@@ -683,7 +700,9 @@ def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
         temporary = None
     finally:
         if temporary is not None:
-            discard_root_temp_dir(temporary)
+            # Best effort, so a cleanup error never hides why the restore
+            # failed; the next command removes an abandoned directory.
+            discard_root_temp_dir(temporary, best_effort=True)
     return manifest
 
 
@@ -709,7 +728,13 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
             fs.replace_durably(paths.pending_key, paths.key)
             fs.durable_step("restore.key-installed")
         finally:
-            fs.remove_tree(staging)
+            # Best effort: after the switch the restore has happened and must
+            # be reported as such. A staging directory left here is inside the
+            # vault directory, ignored by Git, and removed by the next writer.
+            try:
+                fs.remove_tree(staging)
+            except OSError:
+                pass
     return manifest, preserved, leftovers
 
 

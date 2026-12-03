@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -556,3 +557,109 @@ def test_backups_work_where_the_destination_cannot_lock_files(
     monkeypatch.setattr(locking.VaultLock, "acquire", no_locks_on_the_share)
     assert backup(root, destination)["status"] == "backed-up"
     assert destination.is_file()
+
+
+def test_backup_cleanup_never_deletes_folders_it_did_not_create(tmp_path: Path) -> None:
+    """Only names a backup really creates are removed, not look-alikes of the user's."""
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    out = tmp_path / "out"
+    mine = out / ".vault.zip.snapshot-daily" / "photos"
+    mine.mkdir(parents=True)
+    (mine / "img1.txt").write_text("not Agent-Vault's")
+    old = 1_000_000_000
+    for path in (mine / "img1.txt", mine, mine.parent):
+        os.utime(path, (old, old))
+    assert run_cli("backup", str(out / "vault.zip"), "--path", str(root)).returncode == 0
+    assert (mine / "img1.txt").read_text() == "not Agent-Vault's"
+
+
+def test_vault_file_names_are_refused_in_any_letter_case(tmp_path: Path) -> None:
+    """On a case-insensitive file system "Context.Key" is the vault's key."""
+    root = tmp_path / "project"
+    other = tmp_path / "other"
+    for directory in (root, other):
+        directory.mkdir()
+        assert run_cli("init", str(directory)).returncode == 0
+    mounted = tmp_path / "mnt"  # the other vault's files under another name
+    mounted.mkdir()
+    for name in ("context.db", "context.key"):
+        (mounted / name).write_bytes((other / ".agentvault" / name).read_bytes())
+    for name in ("Context.Key", "CONTEXT.DB", "context.db-WAL", "Context.Key.Pending"):
+        result = run_cli("backup", str(mounted / name), "--path", str(root), "--force")
+        assert result.returncode == 1, (name, result.stdout)
+        assert "inside an Agent-Vault directory" in result.stderr
+
+
+def test_nothing_is_written_inside_a_vault_directory_seen_under_another_name(
+    tmp_path: Path,
+) -> None:
+    """A bind mount or share can show another project's vault directory under any name.
+
+    Its lock file tells it apart from an extracted backup, beside which new
+    archives may still be written.
+    """
+    root = tmp_path / "project"
+    other = tmp_path / "other"
+    for directory in (root, other):
+        directory.mkdir()
+        assert run_cli("init", str(directory)).returncode == 0
+        assert run_cli("record", "x", "--path", str(directory)).returncode == 0
+    seen = tmp_path / "share"
+    shutil.copytree(other / ".agentvault", seen)
+    (seen / "backups").mkdir(exist_ok=True)
+    for target in (seen / "new.zip", seen / "backups" / "pre-restore-x.zip"):
+        result = run_cli("backup", str(target), "--path", str(root), "--force")
+        assert result.returncode == 1, (target, result.stdout)
+        assert "inside an Agent-Vault directory" in result.stderr
+        assert not target.exists()
+
+    extracted = tmp_path / "unpacked"
+    extracted.mkdir()
+    for name in ("context.db", "context.key", "manifest.json"):
+        (extracted / name).write_bytes(b"from an extracted archive")
+    allowed = run_cli("backup", str(extracted / "again.zip"), "--path", str(root))
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_a_backup_never_replaces_an_archive_that_appeared_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --force, a backup to the same path that finished first keeps its archive.
+
+    The other archive appears at the last moment: as this backup moves its
+    finished archive into place.
+    """
+    from agent_vault import fs
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "vault.zip"
+    real_step = fs.durable_step
+    armed = {"now": False}
+
+    def step(name: str) -> None:
+        if name == "backup.archive-written":
+            armed["now"] = True
+        real_step(name)
+
+    def racing(real: Any) -> Any:
+        def move(source: object, target: object, *args: Any, **kwargs: Any) -> Any:
+            if armed["now"] and Path(str(target)) == destination:
+                armed["now"] = False
+                destination.write_bytes(b"the other backup")
+            return real(source, target, *args, **kwargs)
+
+        return move
+
+    monkeypatch.setattr(fs, "durable_step", step)
+    for name in ("replace", "rename", "link"):
+        monkeypatch.setattr(os, name, racing(getattr(os, name)))
+    with pytest.raises(LifecycleError, match="already exists"):
+        backup(root, destination)
+    assert destination.read_bytes() == b"the other backup"

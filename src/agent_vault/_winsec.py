@@ -181,6 +181,69 @@ if sys.platform == "win32":  # pragma: windows-only
         finally:
             _local_free(descriptor)
 
+    _FILE_READ_ATTRIBUTES = 0x0080
+    _FILE_SHARE_READ = 0x00000001
+    _FILE_SHARE_WRITE = 0x00000002
+    _OPEN_EXISTING = 3
+    _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    _FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+
+    class _HandleInformation(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", wintypes.FILETIME),
+            ("ftLastAccessTime", wintypes.FILETIME),
+            ("ftLastWriteTime", wintypes.FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    _get_handle_information = _kernel32.GetFileInformationByHandle
+    _get_handle_information.argtypes = [wintypes.HANDLE, ctypes.POINTER(_HandleInformation)]
+    _get_handle_information.restype = wintypes.BOOL
+
+    def hold_directory(path: Path) -> int | None:
+        """Open ``path`` itself, never a link's target; keep it open if it is a directory.
+
+        The handle does not share delete access, so while it is open the
+        directory cannot be renamed, deleted or replaced by a junction. Returns
+        the handle, or ``None`` (nothing held) when ``path`` is a link or a file.
+        """
+        handle = _create_file(
+            str(path),
+            _FILE_READ_ATTRIBUTES,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+            None,
+            _OPEN_EXISTING,
+            _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        if handle is None or handle == _INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        information = _HandleInformation()
+        if not _get_handle_information(handle, ctypes.byref(information)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            _close_handle(handle)
+            raise error
+        attributes = information.dwFileAttributes
+        if (
+            attributes & _FILE_ATTRIBUTE_DIRECTORY
+            and not attributes & _FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            return int(handle)
+        _close_handle(handle)
+        return None
+
+    def release_handle(handle: int) -> None:
+        """Close a handle returned by :func:`hold_directory`."""
+        _close_handle(handle)
+
     def protect_file(path: Path) -> None:
         """Restrict a file to its owner."""
         _apply(path, FILE_SDDL)
@@ -234,3 +297,9 @@ else:  # pragma: posix-only
 
     def read_dacl(path: Path) -> str:
         raise NotImplementedError("Windows access-control lists are only available on Windows")
+
+    def hold_directory(path: Path) -> int | None:
+        raise NotImplementedError("Windows handles are only available on Windows")
+
+    def release_handle(handle: int) -> None:
+        raise NotImplementedError("Windows handles are only available on Windows")

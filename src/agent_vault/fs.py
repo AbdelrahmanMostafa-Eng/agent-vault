@@ -227,6 +227,37 @@ def replace_durably(source: Path, destination: Path) -> None:
     fsync_dir(destination.parent)
 
 
+# Errors a file system without hard links reports for os.link (FAT, exFAT,
+# some network shares).
+_NO_HARD_LINKS = {errno.EPERM, errno.EXDEV, errno.EMLINK, getattr(errno, "ENOTSUP", -1)}
+_NO_HARD_LINKS |= {getattr(errno, "EOPNOTSUPP", -1)}
+
+
+def publish_new(source: Path, destination: Path) -> None:
+    """Move ``source`` to ``destination``, raising FileExistsError rather than replacing.
+
+    The check and the move are one step: a file that appears at
+    ``destination`` at the last moment is kept. Where the file system has no
+    hard links the check and the move are separate steps, as in 1.0.0.
+    """
+    if sys.platform == "win32":  # pragma: windows-only
+        os.rename(source, destination)  # never replaces an existing file on Windows
+    else:  # pragma: posix-only
+        try:
+            os.link(source, destination)
+        except FileExistsError:
+            raise
+        except OSError as exc:
+            if exc.errno not in _NO_HARD_LINKS:
+                raise
+            if os.path.lexists(destination):
+                raise FileExistsError(errno.EEXIST, "File exists", str(destination)) from exc
+            os.rename(source, destination)
+        else:
+            os.unlink(source)
+    fsync_dir(destination.parent)
+
+
 def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     """Read a small owner-only file without following links.
 
@@ -324,15 +355,22 @@ def _remove_tree_at(parent: int, name: str, depth: int) -> None:  # pragma: posi
 
 
 def _remove_tree_by_path(path: Path, depth: int) -> None:  # pragma: windows-only
-    # Windows has no descriptor-relative file operations; links (symlinks and
-    # junctions) are checked before every step and unlinked, never entered.
+    # Windows has no descriptor-relative deletion. Instead each directory is
+    # opened itself (never a link's target) and held, without delete sharing,
+    # while its entries are removed by path: neither it nor any directory above
+    # it in the tree can be renamed or swapped for a junction meanwhile. An
+    # entry that is a link or a file is removed itself, never entered.
     if depth > MAX_TREE_DEPTH:
         raise OSError(errno.ELOOP, "directory tree too deep to remove", str(path))
-    for entry in sorted(path.iterdir(), key=lambda entry: entry.name == GITIGNORE_NAME):
-        if entry.is_dir() and not is_link(entry):
+    handle = _winsec.hold_directory(path)
+    if handle is None:
+        path.unlink()
+        return
+    try:
+        for entry in sorted(path.iterdir(), key=lambda entry: entry.name == GITIGNORE_NAME):
             _remove_tree_by_path(entry, depth + 1)
-        else:
-            entry.unlink()
+    finally:
+        _winsec.release_handle(handle)
     path.rmdir()
 
 

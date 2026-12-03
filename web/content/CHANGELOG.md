@@ -112,8 +112,8 @@ These were found by independent reviews of the new code before release.
 - Ctrl+C while a backup archive is being written is reported as an interrupt;
   its message no longer claims that nothing changed.
 - Reading works on a read-only file system for vaults in the current format,
-  using a read-only lock file. A vault without a lock file yet, or still in the
-  1.0.0 format (which SQLite cannot open read-only), is refused there with a
+  using a read-only lock file. A vault without a lock file yet, or a
+  1.0.0-format vault that SQLite cannot open read-only, is refused there with a
   message saying to open it once where it is writable.
 - Error messages escape newlines and tabs, and suggested repair commands quote
   the path.
@@ -152,6 +152,22 @@ These were found by independent reviews of the new code before release.
   holding an extracted backup; it refuses replacing a vault file instead.
 - `status`, `init` and `restore` also make 1.0.0 restore leftovers Git-ignored.
 - `--limit` and `--offset` accept ASCII digits only.
+- On Windows, deleting a temporary directory holds each directory open while it
+  is emptied, so a junction swapped in meanwhile is never entered (Linux and
+  macOS already used open directory descriptors).
+- Backup cleanup removes only the exact names a backup creates; before, a
+  folder of yours with a similar name next to the archive could be deleted.
+- Vault file names are refused as backup destinations in any letter case, and
+  nothing is written inside another vault directory seen under another name.
+- Two backups to the same new path no longer replace each other's archive
+  without `--force`.
+- A backup working directory whose lock is busy is never used unlocked.
+- `restore --force` is reported as done when it is done, even if removing its
+  staging copy fails afterwards; a cleanup error no longer hides why a restore
+  failed; a migration with a verified backup is not failed by a cleanup error.
+  Leftovers are inside the vault directory and the next writer removes them.
+- Search tokens are computed with the `cryptography` package's HMAC (same
+  values as before).
 
 ### Added
 

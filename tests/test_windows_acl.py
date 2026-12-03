@@ -100,3 +100,86 @@ def test_access_list_failures_raise(tmp_path: Path) -> None:
         _winsec.protect_file(missing)
     with pytest.raises(OSError):
         _winsec.read_dacl(missing)
+
+
+def test_a_directory_swapped_for_a_junction_during_removal_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another account that can write the folder tries to redirect a cleanup.
+
+    Right after "sub" has been checked, it is renamed and a junction to the
+    victim's folder takes its place. Each directory is held open while it is
+    emptied, so the rename fails, and a junction would be removed, not entered.
+    """
+    import _winapi
+
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "precious.txt").write_text("keep")
+    planted = tmp_path / "planted"
+    (planted / "sub").mkdir(parents=True)
+    (planted / "sub" / "a.txt").write_text("x")
+    (planted / "first.txt").write_text("y")
+    swap = {"tried": False}
+
+    def swap_once(path: object) -> None:
+        if Path(str(path)).name != "sub" or swap["tried"]:
+            return
+        swap["tried"] = True
+        try:
+            os.rename(planted / "sub", planted / "moved")
+            _winapi.CreateJunction(str(victim), str(planted / "sub"))
+        except OSError:
+            pass
+
+    real_is_link, real_hold = fs.is_link, _winsec.hold_directory
+
+    def checked(path: Path) -> bool:
+        result = real_is_link(path)
+        swap_once(path)
+        return result
+
+    def held(path: Path) -> int | None:
+        handle = real_hold(path)
+        swap_once(path)
+        return handle
+
+    monkeypatch.setattr(fs, "is_link", checked)
+    monkeypatch.setattr(_winsec, "hold_directory", held)
+    try:
+        fs.remove_tree(planted)
+    except OSError:
+        pass
+    assert swap["tried"]
+    assert (victim / "precious.txt").read_text() == "keep"
+
+
+def test_holding_reports_links_files_and_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import _winapi
+
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    _winapi.CreateJunction(str(target), str(junction))
+    (tmp_path / "file").write_bytes(b"")
+    assert _winsec.hold_directory(junction) is None
+    assert _winsec.hold_directory(tmp_path / "file") is None
+    handle = _winsec.hold_directory(target)
+    assert handle is not None
+    with pytest.raises(PermissionError):
+        os.rename(target, tmp_path / "renamed")  # held: no delete sharing
+    _winsec.release_handle(handle)
+    os.rename(target, tmp_path / "renamed")
+    fs.remove_tree(junction)
+    assert not os.path.lexists(junction) and (tmp_path / "renamed").is_dir()
+    with pytest.raises(FileNotFoundError):
+        _winsec.hold_directory(tmp_path / "missing")
+    monkeypatch.setattr(
+        _winsec,
+        "_get_handle_information",  # type: ignore[attr-defined]
+        lambda handle, information: False,
+    )
+    with pytest.raises(OSError):
+        _winsec.hold_directory(tmp_path / "renamed")

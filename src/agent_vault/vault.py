@@ -713,6 +713,8 @@ def new_project(root: Path, name: str | None) -> dict[str, str]:
 # cleanup in another process never removes one that is in use.
 _BUILDING: dict[Path, VaultLock] = {}
 STALE_AFTER_SECONDS = 600
+# How long a new temporary directory waits for its own lock (see make_locked_dir).
+NEW_DIRECTORY_LOCK_WAIT = 5.0
 
 
 def make_locked_dir(path: Path, *, lock_required: bool = True) -> Path:
@@ -722,14 +724,20 @@ def make_locked_dir(path: Path, *, lock_required: bool = True) -> Path:
     that is how cleanup tells a killed command's leftovers from a slow one.
     With ``lock_required=False`` (backup destinations, which may be network
     file systems without locks) the directory is used unlocked if locking is
-    not supported; cleanup then never removes it, which is the safe side.
+    not supported; cleanup then never removes it, which is the safe side, and
+    removing it is left to the user (see docs/backup-and-restore.md).
     """
     fs.make_private_dir(path)
     fs.ensure_self_ignoring(path)
     fs.write_new_file(path / LOCK_FILENAME, b"")
-    lock = VaultLock(path, exclusive=True, timeout=0)
+    # A cleanup run may hold the new lock for a moment while it checks the
+    # directory; wait briefly for it. Only "locks are not supported" lets a
+    # directory go unlocked, never "busy".
+    lock = VaultLock(path, exclusive=True, timeout=NEW_DIRECTORY_LOCK_WAIT)
     try:
         lock.acquire()
+    except VaultBusyError:
+        raise
     except AgentVaultError:
         if lock_required:
             raise

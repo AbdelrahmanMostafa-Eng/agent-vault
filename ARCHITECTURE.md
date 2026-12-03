@@ -48,7 +48,12 @@ SQLite creates (the database, its journal, snapshots) and copied files are
 created inside owner-only directories and restricted afterwards. Key files are
 read through the open descriptor so they cannot be swapped between the check
 and the read. Links (symlinks, Windows junctions) are refused for every vault
-path.
+path. Temporary directories are deleted without ever following a link, even
+one swapped in while the deletion runs: on Linux and macOS every step goes
+through an open directory descriptor (`O_NOFOLLOW`); on Windows each directory
+is held open, without delete sharing, while it is emptied, so it cannot be
+renamed or replaced by a junction, and a link found inside is removed, never
+entered.
 
 ### Database (internal schema 2.0)
 

@@ -32,14 +32,23 @@ writes an archive inside a Git work tree where it is not ignored.
 A backup that `restore` would refuse is never published. If a backup is
 interrupted, no partial archive appears at the destination; the next backup to
 the same destination removes the temporary directories the interrupted one
-left (after ten minutes, so a backup still running is not disturbed).
+left (after ten minutes, so a backup still running is not disturbed). Only
+names a backup creates are removed. On a destination that does not support file
+locks (some network file systems), a running backup cannot be told from an
+interrupted one, so these directories are left in place: they ignore
+themselves in Git, but they hold a copy of the key, so delete them yourself
+when no backup is running (`.<archive name>.<hex>.tmp` and
+`.<archive name>.snapshot-<hex>`).
 
 Refused destinations: anything inside a `.agentvault` directory, in any project,
 whatever the spelling (relative paths, `..`, symlinked routes, case variants);
-a vault file name (`context.db`, `context.key`, ...) in any folder that holds a
-vault's database and key, whatever the folder is called (another project's
-vault seen through a bind mount or share); and a destination file that has
-other hard links. Existing archives are only replaced with `--force`.
+anything inside another project's vault directory seen under another name
+(through a bind mount or share; it is recognized by its database, key and lock
+file); a vault file name (`context.db`, `context.key`, ..., in any letter case)
+in any folder that holds a database and a key, such as an extracted backup; and
+a destination file that has other hard links. Existing archives are only
+replaced with `--force`, and two backups to the same new path never replace
+each other's archive without it.
 
 ## Limits
 

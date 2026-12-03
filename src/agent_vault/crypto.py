@@ -1,6 +1,6 @@
 """Key files, key derivation and authenticated encryption.
 
-Only audited primitives from the ``cryptography`` package are used: Fernet
+Every cryptographic primitive comes from the ``cryptography`` package: Fernet
 (AES-128-CBC with HMAC-SHA-256, encrypt-then-MAC) for payloads, HKDF-SHA-256
 for subkeys and HMAC-SHA-256 for search tokens.
 
@@ -23,18 +23,23 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
-import hmac
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, hmac
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from . import fs
 from .errors import EncryptionError, ValidationError
+
+
+def _hmac_sha256_hex(key: bytes, message: bytes) -> str:
+    mac = hmac.HMAC(key, hashes.SHA256())
+    mac.update(message)
+    return mac.finalize().hex()
+
 
 KEY_MODE = fs.PRIVATE_FILE_MODE
 MAX_KEY_FILE_BYTES = 1024
@@ -159,7 +164,7 @@ def index_token(index_key: bytes, domain: str, value: str) -> str:
         + b"\x00"
         + normalize_token_value(value).encode("utf-8", "surrogatepass")
     )
-    return hmac.new(index_key, message, hashlib.sha256).hexdigest()
+    return _hmac_sha256_hex(index_key, message)
 
 
 def encrypt_payload(fernet: Fernet, plaintext: str) -> bytes:
@@ -199,4 +204,4 @@ def decrypt(key: bytes, value: bytes) -> str:
 
 def search_token(key: bytes, value: str) -> str:
     """Schema 1.x search token: HMAC keyed by the master secret, no domain separation."""
-    return hmac.new(key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()
+    return _hmac_sha256_hex(key, value.encode("utf-8", "surrogatepass"))

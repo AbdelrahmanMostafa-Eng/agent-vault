@@ -312,3 +312,62 @@ def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:
     memory_id = memories_of(run_cli("fetch", str(root)))[0]["id"]
     forgotten = json.loads(run_cli("forget", memory_id, "--path", str(root)).stdout)
     assert saved <= set(forgotten["automatic_backups"])
+
+
+def _failing_removal(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
+    from agent_vault import fs
+
+    real_remove = fs.remove_tree
+
+    def busy(path: Path) -> None:
+        if path.name.startswith(prefix):
+            raise OSError(16, "Device or resource busy", str(path))
+        real_remove(path)
+
+    monkeypatch.setattr(fs, "remove_tree", busy)
+
+
+def test_a_finished_restore_is_reported_even_if_its_staging_copy_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_vault.lifecycle import restore
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    for root, text in ((source, "from-archive"), (target, "replaced")):
+        root.mkdir()
+        assert run_cli("init", str(root)).returncode == 0
+        assert run_cli("record", text, "--path", str(root)).returncode == 0
+    archive = tmp_path / "a.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    _failing_removal(monkeypatch, ".staging-")
+    result = restore(target, archive, overwrite=True)
+    assert result["status"] == "restored" and result["previous_vault_backup"]
+    monkeypatch.undo()
+    assert [m["content"] for m in memories_of(run_cli("fetch", str(target)))] == ["from-archive"]
+    assert run_cli("record", "next", "--path", str(target)).returncode == 0
+    assert not list((target / ".agentvault").glob(".staging-*"))  # the next writer removed it
+
+
+def test_a_failed_restore_reports_its_own_error_not_the_cleanup_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import restore
+
+    damaged = tmp_path / "damaged.zip"
+    damaged.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+    _failing_removal(monkeypatch, ".agentvault.tmp-")
+    with pytest.raises(LifecycleError, match="Backup archive"):
+        restore(tmp_path / "new", damaged)
+
+
+def test_a_migration_with_a_verified_backup_survives_a_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_vault.lifecycle import migrate
+
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    _failing_removal(monkeypatch, ".staging-snapshot-")
+    result = migrate(root)
+    assert result["status"] == "migrated", result
+    assert list((root / ".agentvault" / "backups").glob("pre-migration-*.zip"))

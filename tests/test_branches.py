@@ -632,7 +632,7 @@ def test_backup_destination_edges(
 def test_stale_backup_temporaries_are_removed(tmp_path: Path, project: Path) -> None:
     destination = tmp_path / "vault.zip"
     stale_file = tmp_path / ".vault.zip.0123456789abcdef.tmp"
-    stale_dir = tmp_path / ".vault.zip.snapshot-abc123"
+    stale_dir = tmp_path / ".vault.zip.snapshot-0123456789abcdef0123456789abcdef"
     fresh_file = tmp_path / ".vault.zip.fedcba9876543210.tmp"
     stale_file.write_bytes(b"key inside")
     stale_dir.mkdir()
@@ -1269,3 +1269,28 @@ def test_leftovers_that_cannot_be_made_ignored_are_still_reported(
     assert "verify" in result["repair"]
     with pytest.raises(RecoveryRequiredError, match="interrupted restore"):
         vault_module.refuse_legacy_leftovers(root)
+
+
+def test_a_busy_working_directory_lock_is_never_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only "locks are not supported" lets a backup work unlocked; "busy" never does."""
+
+    def busy(self: VaultLock) -> None:
+        raise VaultBusyError("Agent-Vault is busy")
+
+    monkeypatch.setattr(locking_module.VaultLock, "acquire", busy)
+    with pytest.raises(VaultBusyError):
+        vault_module.make_locked_dir(tmp_path / "optional", lock_required=False)
+
+
+def test_search_tokens_are_plain_hmac_sha256() -> None:
+    """Tokens are HMAC-SHA-256 hex digests, whichever library computes them."""
+    import hashlib
+    import hmac
+
+    from agent_vault import crypto
+
+    key = bytes(range(32))
+    expected = hmac.new(key, b"kind\x00decision", hashlib.sha256).hexdigest()
+    assert crypto._hmac_sha256_hex(key, b"kind\x00decision") == expected

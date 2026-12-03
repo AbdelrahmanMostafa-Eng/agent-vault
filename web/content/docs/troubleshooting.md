@@ -69,8 +69,9 @@ file it points to.
 >
 > `The Agent-Vault database cannot be opened from storage that is read-only for you. (...)`
 
-The vault is on a read-only disk or mount, and it has no lock file yet or is
-still in the Agent-Vault 1.0.0 format, which SQLite cannot open read-only.
+The vault is on a read-only disk or mount, and it has no lock file yet, or it
+is still in the Agent-Vault 1.0.0 format and SQLite cannot open it read-only
+(some 1.0.0-format vaults can be read there, others cannot).
 Open it once where it is writable (any command creates the lock file; the first
 write upgrades the format), or work on a writable copy.
 
@@ -133,9 +134,10 @@ has upgraded; upgrade every agent that uses the vault.
 
 > `Refusing to write a backup inside an Agent-Vault directory (...)`
 
-The destination is inside a `.agentvault` directory, or it is named like a vault
-file (`context.db`, `context.key`, ...) in a folder that holds a vault's
-database and key under another name. A backup there could replace the key or
+The destination is inside a `.agentvault` directory, inside another vault
+directory seen under another name (a bind mount or share), or it is named like
+a vault file (`context.db`, `context.key`, ..., in any letter case) in a folder
+that holds a database and a key. A backup there could replace the key or
 database and would be lost with the vault. Choose a path outside every vault.
 
 ### Backup destination has other hard links
@@ -167,10 +169,19 @@ vault is kept in `.agentvault/backups/`.
 >
 > `Backup archive is invalid or damaged`
 >
-> `Backup archive content does not match its manifest`
+> `Backup manifest does not match staged repository content`
 
 The file is not an intact Agent-Vault archive. Nothing was extracted into the
 project.
+
+### Backup failed its own check
+
+> `Backup archive content does not match its manifest`
+
+`backup` reads every archive back with the checks `restore` applies before
+publishing it, and the archive it had just written did not pass (for example
+after a disk error). Nothing was published at the destination. Check the disk,
+then run `backup` again.
 
 ### Database too large to back up
 

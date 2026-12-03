@@ -16,7 +16,18 @@ WORKER = REPO / "tests" / "stress_worker.py"
 SECONDS = float(os.environ.get("AGENT_VAULT_STRESS_SECONDS", "8"))
 
 
-def _start(root: Path, log: Path, seed: int, mode: str, *archives: Path) -> subprocess.Popen[bytes]:
+def _start(
+    root: Path,
+    log: Path,
+    seed: int,
+    mode: str,
+    *archives: Path,
+    minimum: int = 0,
+    until: Path | None = None,
+) -> subprocess.Popen[bytes]:
+    extra = {"AGENT_VAULT_LOCK_TIMEOUT": "120", "STRESS_MIN_COMMANDS": str(minimum)}
+    if until is not None:
+        extra["STRESS_RUN_UNTIL"] = str(until)
     return subprocess.Popen(
         [
             sys.executable,
@@ -28,7 +39,7 @@ def _start(root: Path, log: Path, seed: int, mode: str, *archives: Path) -> subp
             mode,
             *map(str, archives),
         ],
-        env=cli_env({"AGENT_VAULT_LOCK_TIMEOUT": "120"}),
+        env=cli_env(extra),
     )
 
 
@@ -91,10 +102,17 @@ def test_readers_never_see_a_half_restored_vault(tmp_path: Path) -> None:
     assert run_cli("restore", str(sources[0][0]), "--path", str(root)).returncode == 0
     restore_log = tmp_path / "restore.jsonl"
     fetch_logs = [tmp_path / f"fetch-{seed}.jsonl" for seed in range(4)]
-    processes = [_start(root, restore_log, 99, "restore", *(archive for archive, _ in sources))]
-    processes += [_start(root, log, seed, "fetch") for seed, log in enumerate(fetch_logs)]
-    for process in processes:
-        assert process.wait(timeout=SECONDS + 300) == 0
+    # The restorer runs until every reader has done its share, so each fetch
+    # overlaps restores even where readers rarely win the lock (Windows).
+    stop = tmp_path / "stop"
+    restorer = _start(root, restore_log, 99, "restore", *(a for a, _ in sources), until=stop)
+    readers = [_start(root, log, seed, "fetch", minimum=5) for seed, log in enumerate(fetch_logs)]
+    try:
+        reader_codes = [reader.wait(timeout=SECONDS + 300) for reader in readers]
+    finally:
+        stop.touch()
+    assert restorer.wait(timeout=SECONDS + 300) == 0
+    assert reader_codes == [0] * len(readers)
     allowed = [ids for _, ids in sources]
     fetches = _entries(fetch_logs)
     restores = _entries([restore_log])

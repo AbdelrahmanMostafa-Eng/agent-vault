@@ -6,6 +6,12 @@ MODE ``mixed`` records, fetches, verifies, rotates, backs up, migrates and
 forgets its own memories. MODE ``fetch`` only fetches. MODE ``restore``
 alternates ``restore --force`` between the given archives. Every command's
 outcome is appended to LOG as one JSON line.
+
+A worker runs for SECONDS, then keeps going until it has run
+``STRESS_MIN_COMMANDS`` commands; with ``STRESS_RUN_UNTIL`` set to a path it
+runs until that file exists instead. Either way it stops
+``STRESS_GRACE_SECONDS`` (default 120) after SECONDS, so a slow machine gets
+enough samples and a stuck one still ends.
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import random
 import sys
 import time
@@ -33,15 +40,27 @@ def worker() -> None:
     archives = sys.argv[6:]
     rng = random.Random(int(seed))
     deadline = time.monotonic() + float(seconds)
+    hard_deadline = deadline + float(os.environ.get("STRESS_GRACE_SECONDS", "120"))
+    minimum = int(os.environ.get("STRESS_MIN_COMMANDS", "0"))
+    until = os.environ.get("STRESS_RUN_UNTIL")
     mine: list[str] = []
     counter = 0
+
+    def keep_going() -> bool:
+        now = time.monotonic()
+        if now >= hard_deadline:
+            return False
+        if until:
+            return not Path(until).exists()
+        return now < deadline or counter < minimum
+
     with open(log_path, "a", encoding="utf-8") as log:
 
         def note(**entry: object) -> None:
             log.write(json.dumps(entry) + "\n")
             log.flush()
 
-        while time.monotonic() < deadline:
+        while keep_going():
             counter += 1
             if mode == "fetch":
                 choice = "fetch"

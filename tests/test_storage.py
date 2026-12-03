@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import stat
 from contextlib import closing
@@ -456,3 +457,118 @@ def test_memories_are_ordered_by_instant_not_by_spelling(tmp_path: Path, legacy:
         add_memory(root, earlier)
         add_memory(root, later)
     assert [memory.id for memory in fetch_state(root).memories] == ["later", "earlier"]
+
+
+def test_migration_rebuilds_every_table_whatever_the_1_x_layout(tmp_path: Path) -> None:
+    """An optional 1.x table with an extra column must not survive into schema 2.0."""
+    from tests.helpers import copy_fixture, run_cli
+
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    sql(root, "ALTER TABLE metadata ADD COLUMN extra TEXT")
+    result = run_cli("migrate", str(root))
+    assert result.returncode == 0, result.stderr
+    assert run_cli("verify", str(root)).returncode == 0
+    assert run_cli("fetch", str(root)).returncode == 0
+
+
+def test_migration_checks_the_new_layout_before_it_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_vault import schema
+    from agent_vault.crypto import load_key
+    from agent_vault.vault import migrate_database
+    from tests.helpers import copy_fixture
+
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    real_check = schema.check_shape
+
+    def refuse_new_layout(connection: sqlite3.Connection, version: schema.Version) -> None:
+        if version == schema.CURRENT_VERSION:
+            raise RepositoryError("layout refused")
+        real_check(connection, version)
+
+    monkeypatch.setattr(schema, "check_shape", refuse_new_layout)
+    database = root / ".agentvault" / "context.db"
+    with pytest.raises(RepositoryError, match="layout refused"):
+        migrate_database(database, load_key(root / ".agentvault" / "context.key"))
+    assert sql_value(root, "SELECT value FROM metadata WHERE key = 'schema_version'") == "1.1"
+
+
+def test_reading_works_on_a_read_only_file_system(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shared lock needs only read access; no writer can run on a read-only file system."""
+    import errno
+
+    import agent_vault.locking as locking
+
+    real_open = os.open
+
+    def read_only_open(path: object, flags: int, *args: object) -> int:
+        if flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
+            raise OSError(errno.EROFS, "Read-only file system")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(locking.os, "open", read_only_open)
+    state = fetch_state(project)
+    assert state.project["root_path"] == str(project)
+    with pytest.raises(RepositoryError, match="read-only"):
+        with locking.VaultLock(project / ".agentvault", exclusive=True):
+            pass
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs POSIX permissions enforced (not root)",
+)
+def test_reading_works_when_the_vault_is_not_writable(project: Path) -> None:
+    from tests.helpers import run_cli
+
+    storage = project / ".agentvault"
+    files = [path for path in storage.iterdir() if path.is_file()]
+    for path in files:
+        path.chmod(0o400)
+    storage.chmod(0o500)
+    try:
+        for args in (("fetch", str(project)), ("status", str(project)), ("verify", str(project))):
+            result = run_cli(*args)
+            assert result.returncode == 0, (args, result.stderr)
+    finally:
+        storage.chmod(0o700)
+        for path in files:
+            path.chmod(0o600)
+
+
+def test_a_read_only_vault_without_a_lock_file_is_refused_clearly(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agent-Vault 1.0.0's oldest vaults have no lock file; on a read-only mount none can be made.
+
+    Reading without the lock was allowed for a while, on the theory that a
+    read-only file system has no writers; a read-only bind mount of a vault
+    that is writable elsewhere disproves that. The refusal says what to do.
+    """
+    import errno
+
+    import agent_vault.locking as locking
+
+    (project / ".agentvault" / ".operation.lock").unlink()
+    real_open = os.open
+
+    def read_only_open(path: object, flags: int, *args: object) -> int:
+        if flags & (os.O_RDWR | os.O_WRONLY | os.O_CREAT):
+            raise OSError(errno.EROFS, "Read-only file system")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(locking.os, "open", read_only_open)
+    with pytest.raises(RepositoryError, match="no lock file.*read-only"):
+        fetch_state(project)
+
+    def no_permission(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_CREAT:
+            raise OSError(errno.EACCES, "Permission denied")
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(locking.os, "open", no_permission)
+    with pytest.raises(RepositoryError, match="no lock file.*permission denied"):
+        fetch_state(project)

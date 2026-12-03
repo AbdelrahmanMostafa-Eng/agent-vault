@@ -32,9 +32,11 @@ from .vault import (
     VaultPaths,
     decode_legacy_row,
     decode_row,
+    discard_root_temp_dir,
     legacy_restore_leftovers,
     legacy_rotation_dirs,
     legacy_rows,
+    make_root_temp_dir,
     move_aside_legacy_rotations,
     read_project,
     stored_key_id,
@@ -216,9 +218,9 @@ def recover_restore(root: Path) -> tuple[str | None, list[str]]:
     leftovers = legacy_restore_leftovers(root)
     previous = [path for path in leftovers if path.name.startswith(LEGACY_PREVIOUS_PREFIX)]
     staged = [path for path in leftovers if path.name.startswith(LEGACY_RESTORE_PREFIX)]
-    scratch = root / f".agentvault.probe-{uuid.uuid4().hex}"
-    fs.make_private_dir(scratch)
-    fs.ensure_self_ignoring(scratch)
+    # A locked temporary vault directory: if this process is killed, status
+    # lists it and verify --repair removes it once it is stale.
+    scratch = make_root_temp_dir(root)
     try:
         chosen: Path | None = None
         for group in (previous, staged):
@@ -241,7 +243,7 @@ def recover_restore(root: Path) -> tuple[str | None, list[str]]:
                 "verified. All files were kept; restore from a verified backup."
             )
     finally:
-        fs.remove_tree(scratch)
+        discard_root_temp_dir(scratch)
     try:
         os.rename(chosen, paths.storage)
     except OSError as exc:

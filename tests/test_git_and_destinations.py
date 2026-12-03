@@ -205,3 +205,206 @@ def test_a_git_program_planted_in_the_project_is_never_run(tmp_path: Path) -> No
         )
         assert result.returncode == 0, (args, result.stderr)
     assert not marker.exists()
+
+
+@pytest.mark.skipif(git is None, reason="git is not installed")
+def test_1_0_0_restore_leftovers_next_to_a_vault_are_ignored_then_moved(tmp_path: Path) -> None:
+    """A 1.0.0 restore killed after installing the new vault leaves the old one beside it.
+
+    That copy holds a key. It must never be picked up by `git add`, and
+    `verify --repair` moves it inside the vault instead of leaving it there.
+    """
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    assert run_cli("init", str(root)).returncode == 0
+    previous = root / ".agentvault.previous-1a2b3c"
+    previous.mkdir(mode=0o700)
+    for name in ("context.db", "context.key"):
+        shutil.copyfile(root / ".agentvault" / name, previous / name)
+
+    assert run_cli("status", str(root)).returncode == 0
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    staged = subprocess.run(
+        ["git", "-C", str(root), "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".agentvault" not in staged
+
+    repaired = run_cli("verify", "--repair", str(root))
+    assert repaired.returncode == 0, repaired.stderr
+    assert any("1.0.0 restore" in action for action in json.loads(repaired.stdout)["repaired"])
+    assert not previous.exists()
+    moved = list(
+        (root / ".agentvault" / "backups").glob("1.0.0-restore-*/.agentvault.previous-1a2b3c")
+    )
+    assert len(moved) == 1 and (moved[0] / "context.key").is_file()
+    assert json.loads(run_cli("status", str(root)).stdout)["interrupted_restore"] == []
+
+
+@pytest.mark.skipif(git is None, reason="git is not installed")
+def test_a_killed_backup_leaves_nothing_git_would_pick_up(tmp_path: Path) -> None:
+    """The unfinished archive holds the key; it must never show up as an untracked file."""
+    from tests.helpers import REPO
+
+    root = tmp_path / "project"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    assert run_cli("init", str(root)).returncode == 0
+    assert run_cli("record", "secret plan", "--path", str(root)).returncode == 0
+    destination = root / "backups" / "vault.zip"
+    killed = subprocess.run(
+        [
+            sys.executable,
+            str(REPO / "tests" / "crash_driver.py"),
+            "crash",
+            "backup.archive-written",
+            "1",
+            "--",
+            "backup",
+            str(destination),
+            "--path",
+            str(root),
+        ],
+        env=cli_env(),
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    assert killed.returncode == 86, killed.stderr
+    assert not destination.exists()
+    untracked = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".tmp" not in untracked, untracked
+
+
+def test_removing_a_private_directory_keeps_it_ignored_until_it_is_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Interrupted at any deletion, what is left is still in a Git-ignored directory."""
+    from agent_vault import fs
+
+    names = ["b.zip", "context.db", "context.key", "vault.zip", "manifest.json"]
+
+    def build() -> Path:
+        directory = tmp_path / "workspace"
+        directory.mkdir()
+        fs.ensure_self_ignoring(directory)
+        (directory / "nested").mkdir()
+        fs.ensure_self_ignoring(directory / "nested")
+        for name in names:
+            (directory / name).write_bytes(b"secret")
+            (directory / "nested" / name).write_bytes(b"secret")
+        return directory
+
+    real_unlink = os.unlink
+    total = 2 * (len(names) + 1)
+    for stop in range(total + 1):
+        directory = build()
+        calls = {"n": 0}
+
+        def interrupted(
+            path: object,
+            *args: object,
+            _calls: dict[str, int] = calls,
+            _stop: int = stop,
+            **kwargs: object,
+        ) -> None:
+            _calls["n"] += 1
+            if _calls["n"] > _stop:
+                raise KeyboardInterrupt
+            real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(os, "unlink", interrupted)
+        try:
+            fs.remove_tree(directory)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            monkeypatch.setattr(os, "unlink", real_unlink)
+        for folder in (directory, directory / "nested"):
+            if folder.is_dir():
+                left = {entry.name for entry in folder.iterdir()} - {"nested"}
+                assert not left or ".gitignore" in left, (stop, folder, left)
+        if directory.exists():
+            fs.remove_tree(directory)
+
+
+def test_a_second_backup_leaves_a_slow_first_backup_alone(tmp_path: Path) -> None:
+    """A directory's time does not change while the archive inside it is written."""
+    import time
+
+    from agent_vault import fs
+    from agent_vault.vault import discard_locked_dir, make_locked_dir
+
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    destination = tmp_path / "out" / "vault.zip"
+    destination.parent.mkdir()
+    running = make_locked_dir(fs.temporary_sibling(destination))  # still being written
+    abandoned = fs.temporary_sibling(destination)
+    abandoned.mkdir(mode=0o700)
+    long_ago = time.time() - 3600
+    try:
+        for path in (running, running / ".operation.lock", abandoned):
+            os.utime(path, (long_ago, long_ago))
+
+        result = run_cli("backup", str(destination), "--path", str(root))
+
+        assert result.returncode == 0, result.stderr
+        assert running.exists(), "the running backup's directory was removed"
+        assert not abandoned.exists()
+    finally:
+        discard_locked_dir(running)
+
+
+def test_another_vault_under_another_name_is_not_a_backup_destination(tmp_path: Path) -> None:
+    """A bind mount or share can show another project's vault under any name."""
+    root = tmp_path / "project"
+    other = tmp_path / "other"
+    for directory in (root, other):
+        directory.mkdir()
+        assert run_cli("init", str(directory)).returncode == 0
+    mounted = tmp_path / "mnt"
+    mounted.mkdir()
+    for name in ("context.db", "context.key"):
+        (mounted / name).write_bytes((other / ".agentvault" / name).read_bytes())
+    key_before = (mounted / "context.key").read_bytes()
+
+    for target in (mounted / "context.key", mounted / "nested" / "vault.zip"):
+        result = run_cli("backup", str(target), "--path", str(root), "--force")
+        assert result.returncode == 1, (target, result.stdout)
+        assert "inside an Agent-Vault directory" in result.stderr
+    assert (mounted / "context.key").read_bytes() == key_before
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "context.db").write_bytes(b"another program's database")
+    allowed = run_cli("backup", str(tmp_path / "elsewhere" / "vault.zip"), "--path", str(root))
+    assert allowed.returncode == 0, allowed.stderr
+
+
+@pytest.mark.skipif(git is None, reason="git is not installed")
+def test_an_interrupted_1_0_0_restore_is_ignored_before_it_is_repaired(tmp_path: Path) -> None:
+    """With no .agentvault, every command stops at the leftovers; they must still be ignored."""
+    root = copy_fixture("restore-crash", tmp_path / "project")
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for leftover in root.iterdir():
+        gitignore = leftover / ".gitignore"
+        if leftover.name.startswith(".agentvault.") and gitignore.exists():
+            gitignore.unlink()
+    refused = run_cli("fetch", str(root))
+    assert refused.returncode == 1 and "interrupted restore" in refused.stderr
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    staged = subprocess.run(
+        ["git", "-C", str(root), "diff", "--cached", "--name-only"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert ".agentvault" not in staged, staged

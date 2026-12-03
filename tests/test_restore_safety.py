@@ -16,6 +16,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
+import pytest
+
 from tests.conftest import sql
 from tests.helpers import copy_fixture, memories_of, restrict_tree, run_cli, tree_digest
 
@@ -185,3 +187,128 @@ def test_restore_that_fails_verification_leaves_the_vault_untouched(tmp_path: Pa
     assert not (target / ".agentvault" / "backups").exists() or not list(
         (target / ".agentvault" / "backups").iterdir()
     )
+
+
+def test_an_archive_with_an_extra_table_constraint_is_refused(tmp_path: Path) -> None:
+    """Restore installs only databases whose every table is the one Agent-Vault creates."""
+    source = tmp_path / "source"
+    source.mkdir()
+    assert run_cli("init", str(source)).returncode == 0
+    assert run_cli("record", "one", "--path", str(source)).returncode == 0
+    archive = tmp_path / "archive.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+
+    def add_check(connection: sqlite3.Connection) -> None:
+        connection.executescript(
+            """
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE memories_checked (
+                id TEXT PRIMARY KEY,
+                created_at TEXT NOT NULL,
+                sort_key TEXT NOT NULL,
+                kind_token TEXT NOT NULL,
+                payload BLOB NOT NULL CHECK (length(payload) < 1000)
+            );
+            INSERT INTO memories_checked SELECT * FROM memories;
+            DROP TABLE memories;
+            ALTER TABLE memories_checked RENAME TO memories;
+            CREATE INDEX memories_sort_idx ON memories(sort_key DESC, id DESC);
+            CREATE INDEX memories_kind_token_idx ON memories(kind_token);
+            """
+        )
+
+    _rewrite_archive(archive, add_check)
+    target = tmp_path / "target"
+
+    result = run_cli("restore", str(archive), "--path", str(target))
+
+    assert result.returncode == 1
+    assert "layout does not match schema 2.0" in result.stderr
+    assert not (target / ".agentvault").exists()
+
+
+def test_repair_never_removes_a_vault_that_is_still_being_built(tmp_path: Path) -> None:
+    """A slow restore or init holds its directory's lock; age alone is not abandonment."""
+    import os
+    import time
+
+    from agent_vault.vault import discard_root_temp_dir, make_root_temp_dir
+
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    long_ago = time.time() - 3600
+    building = make_root_temp_dir(root)
+    abandoned = root / ".agentvault.tmp-0123456789abcdef0123456789abcdef"
+    abandoned.mkdir(mode=0o700)
+    try:
+        for path in (building, building / ".operation.lock", abandoned):
+            os.utime(path, (long_ago, long_ago))
+
+        repaired = run_cli("verify", "--repair", str(root))
+
+        assert repaired.returncode == 0, repaired.stderr
+        assert building.exists(), "a directory still being built was removed"
+        assert not abandoned.exists()
+    finally:
+        discard_root_temp_dir(building)
+    assert not building.exists()
+
+
+def test_a_write_right_after_a_restore_does_not_turn_it_into_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Everything is verified before the switch; another agent may write right after it."""
+    import agent_vault.lifecycle as lifecycle_module
+    from agent_vault.lifecycle import restore
+    from agent_vault.storage import add_memory
+    from tests.conftest import make_memory
+
+    source = tmp_path / "source"
+    source.mkdir()
+    assert run_cli("init", str(source)).returncode == 0
+    assert run_cli("record", "from the archive", "--path", str(source)).returncode == 0
+    archive = tmp_path / "archive.zip"
+    assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
+    target = tmp_path / "target"
+    target.mkdir()
+    assert run_cli("init", str(target)).returncode == 0
+
+    for name in ("_restore_new", "_restore_over"):
+        original = getattr(lifecycle_module, name)
+
+        def then_another_agent_writes(  # type: ignore[no-untyped-def]
+            *args: object, _original=original, _name=name, **kwargs: object
+        ):
+            outcome = _original(*args, **kwargs)
+            vault = target if _name == "_restore_over" else tmp_path / "fresh"
+            add_memory(vault, make_memory(f"written-by-another-agent-{_name}"))
+            return outcome
+
+        monkeypatch.setattr(lifecycle_module, name, then_another_agent_writes)
+
+    replaced = restore(target, archive, overwrite=True)
+    assert replaced["status"] == "restored" and "previous_vault_backup" in replaced
+    fresh = restore(tmp_path / "fresh", archive)
+    assert fresh["status"] == "restored"
+
+
+def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:
+    """A replaced vault that could not be verified is saved as a directory holding its key."""
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    sql(root, "UPDATE memories SET payload = 'damaged' WHERE id = 'fixture-0002'")
+    archive, _ = _archive_without(tmp_path, ("fixture-0001",))
+    restored = run_cli("restore", str(archive), "--path", str(root), "--force")
+    assert restored.returncode == 0, restored.stderr
+    saved = {
+        Path(value).name
+        for key, value in json.loads(restored.stdout).items()
+        if key.startswith("previous_vault")
+    }
+    assert saved and all((root / ".agentvault" / "backups" / name).is_dir() for name in saved)
+
+    listed = set(json.loads(run_cli("status", str(root)).stdout)["automatic_backups"])
+    assert saved <= listed
+    memory_id = memories_of(run_cli("fetch", str(root)))[0]["id"]
+    forgotten = json.loads(run_cli("forget", memory_id, "--path", str(root)).stdout)
+    assert saved <= set(forgotten["automatic_backups"])

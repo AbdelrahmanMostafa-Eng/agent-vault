@@ -25,16 +25,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import sqlite3
 import stat
+import struct
+import threading
 import time
 import zipfile
 import zlib
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from . import __version__, db, fs, schema
 from .crypto import derive_keys
@@ -47,7 +51,9 @@ from .vault import (
     VaultPaths,
     decode_legacy_row,
     decode_row,
+    discard_locked_dir,
     legacy_rows,
+    make_locked_dir,
     read_project,
     stored_key_id,
 )
@@ -101,6 +107,40 @@ def check_member(name: str, file_size: int, compress_size: int, compress_type: i
         raise LifecycleError("Backup archive contains an unsafe member")
     if file_size > compress_size * MAX_COMPRESSION_RATIO:
         raise CompressionRatioError("Backup archive contains an unsafe member (compression ratio)")
+
+
+# The central directory of three members with ZIP64 fields is a few hundred
+# bytes; anything much larger is refused before zipfile parses it.
+MAX_CENTRAL_DIRECTORY_BYTES = 4096
+# zipfile's own reader of the end records (classic and ZIP64): the check must
+# see exactly the record ZipFile will act on, and the way zipfile finds the
+# ZIP64 record differs between Python patch releases. Present in 3.10-3.14.
+_END_RECORD_FUNCTION = "_EndRecData"
+_END_RECORD: Callable[[BinaryIO], list[Any] | None] = getattr(zipfile, _END_RECORD_FUNCTION)
+_ENTRIES_TOTAL = 4
+_DIRECTORY_SIZE = 5
+
+
+def check_central_directory(handle: BinaryIO) -> None:
+    """Refuse an archive whose directory is not three small members, before parsing it.
+
+    ``zipfile`` reads the whole central directory into memory when an archive
+    is opened, so a huge directory would cost memory before the member check
+    could refuse it. Callers pass the same open file to ``zipfile.ZipFile``
+    afterwards, so the file cannot be replaced between the check and the use.
+    """
+    try:
+        record = _END_RECORD(handle)
+    except (zipfile.BadZipFile, OSError, ValueError, struct.error) as exc:
+        raise LifecycleError("Backup archive is invalid or damaged") from exc
+    finally:
+        handle.seek(0)
+    if record is None:
+        raise LifecycleError("Backup archive is invalid or damaged")
+    if record[_ENTRIES_TOTAL] != len(MEMBERS):
+        raise LifecycleError("Backup archive contains unexpected, duplicate, or missing files")
+    if record[_DIRECTORY_SIZE] > MAX_CENTRAL_DIRECTORY_BYTES:
+        raise LifecycleError("Backup archive contains an unsafe member")
 
 
 def inspect_archive(bundle: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
@@ -186,7 +226,7 @@ def parse_manifest(data: bytes) -> dict[str, Any]:
     if not isinstance(created_at, str):
         raise LifecycleError("Backup manifest timestamp is invalid")
     try:
-        validate_timestamp(created_at, "backup created_at")
+        validate_timestamp(created_at, "backup created_at", stored=True)
     except AgentVaultError as exc:
         raise LifecycleError("Backup manifest timestamp is invalid") from exc
     for name in ("database_sha256", "key_sha256"):
@@ -284,23 +324,59 @@ def _member_info(name: str, compress_type: int) -> zipfile.ZipInfo:
     return info
 
 
+@contextmanager
+def _uninterrupted() -> Iterator[None]:
+    """Hold back Ctrl+C for a few statements that must not be split; deliver it afterwards.
+
+    Opening or closing a ZIP member is not atomic in ``zipfile``: interrupted
+    between the two halves, the archive object can no longer be closed, and
+    the interrupt turns into an unrelated error and tracebacks. Only those
+    short calls are protected; copying data stays interruptible.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    received: list[int] = []
+    previous = signal.signal(signal.SIGINT, lambda signum, frame: received.append(signum))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        if received and callable(previous):
+            previous(signal.SIGINT, None)
+
+
 def _write_zip(
     path: Path, snapshot: Path, master: bytes, manifest: dict[str, Any], db_compression: int
 ) -> None:
     fd = fs.create_private_fd(path)
     with os.fdopen(fd, "wb") as handle:
-        with zipfile.ZipFile(handle, "w", allowZip64=True) as bundle:
+        bundle: zipfile.ZipFile | None = None
+        try:
+            with _uninterrupted():
+                bundle = zipfile.ZipFile(handle, "w", allowZip64=True)
             manifest_bytes = json.dumps(manifest, sort_keys=True).encode("utf-8")
-            bundle.writestr(_member_info(MANIFEST_NAME, zipfile.ZIP_DEFLATED), manifest_bytes)
-            with (
-                snapshot.open("rb") as source,
-                bundle.open(
-                    _member_info(DATABASE_FILENAME, db_compression), "w", force_zip64=True
-                ) as target,
-            ):
-                while chunk := source.read(CHUNK_BYTES):
-                    target.write(chunk)
-            bundle.writestr(_member_info(KEY_FILENAME, zipfile.ZIP_DEFLATED), master)
+            with _uninterrupted():
+                bundle.writestr(_member_info(MANIFEST_NAME, zipfile.ZIP_DEFLATED), manifest_bytes)
+            target = None
+            try:
+                with _uninterrupted():
+                    target = bundle.open(
+                        _member_info(DATABASE_FILENAME, db_compression), "w", force_zip64=True
+                    )
+                with snapshot.open("rb") as source:
+                    while chunk := source.read(CHUNK_BYTES):
+                        target.write(chunk)
+            finally:
+                if target is not None:
+                    with _uninterrupted():
+                        target.close()
+            with _uninterrupted():
+                bundle.writestr(_member_info(KEY_FILENAME, zipfile.ZIP_DEFLATED), master)
+        finally:
+            if bundle is not None:
+                with _uninterrupted():
+                    bundle.close()
         handle.flush()
         fs.fsync_fd(handle.fileno())
 
@@ -308,7 +384,17 @@ def _write_zip(
 def verify_archive(path: Path, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     """Re-read an archive exactly as ``restore`` would, without extracting it."""
     try:
-        with zipfile.ZipFile(path) as bundle:
+        raw = path.open("rb")
+    except OSError as exc:
+        raise LifecycleError("Backup archive could not be read") from exc
+    with raw:
+        check_central_directory(raw)
+        return _verify_open_archive(raw, manifest)
+
+
+def _verify_open_archive(raw: BinaryIO, manifest: dict[str, Any] | None) -> dict[str, Any]:
+    try:
+        with zipfile.ZipFile(raw) as bundle:
             infos = inspect_archive(bundle)
             found = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
             db_digest, _ = stream_member(bundle, infos[DATABASE_FILENAME], None)
@@ -335,8 +421,14 @@ def _publish(
     overwrite: bool,
     compression: int,
 ) -> None:
-    temporary = fs.temporary_sibling(destination)
+    # The unfinished archive holds the key. It is written inside a private
+    # directory that ignores itself in Git, so a killed backup leaves nothing
+    # that `git add` would pick up; the next backup or writer removes it.
+    # The directory is locked while in use, so a concurrent backup to the
+    # same path does not mistake it for a killed one's leftovers.
+    workspace = make_locked_dir(fs.temporary_sibling(destination))
     try:
+        temporary = workspace / destination.name
         _write_zip(temporary, snapshot, master, manifest, compression)
         fs.durable_step("backup.archive-written")
         verify_archive(temporary, manifest)
@@ -345,8 +437,7 @@ def _publish(
         fs.replace_durably(temporary, destination)
         fs.durable_step("backup.published")
     finally:
-        if temporary.exists():
-            temporary.unlink()
+        discard_locked_dir(workspace)
 
 
 def write_archive(

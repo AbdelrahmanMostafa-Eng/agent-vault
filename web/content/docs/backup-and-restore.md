@@ -19,17 +19,20 @@ writes an archive inside a Git work tree where it is not ignored.
 ## How backup works
 
 1. The vault is opened with a shared lock: other readers continue, writers wait.
-2. Every memory is decrypted and checked, and the search index is verified.
-3. The snapshot is written to a private temporary directory next to the
-   destination, and the archive to a temporary file in the same directory.
+2. Every memory is decrypted and checked, and the search index is verified
+   (for a vault still in the 1.0.0 format, a stale index is reported as a
+   warning: 1.1 does not use it, and repairing it would upgrade the vault).
+3. The snapshot and the archive are written into private temporary
+   directories next to the destination. They ignore themselves in Git, so an
+   interrupted backup never leaves the key where `git add` would pick it up.
 4. The finished archive is read back with exactly the checks `restore` applies
    (names, sizes, compression, CRC-32 and SHA-256 of every member). Only then
    is it renamed over the destination.
 
 A backup that `restore` would refuse is never published. If a backup is
 interrupted, no partial archive appears at the destination; the next backup to
-the same destination removes the temporary files the interrupted one left
-(after ten minutes, so a backup still running is not disturbed).
+the same destination removes the temporary directories the interrupted one
+left (after ten minutes, so a backup still running is not disturbed).
 
 Refused destinations: anything inside a `.agentvault` directory, in any project,
 whatever the spelling (relative paths, `..`, symlinked routes, case variants),
@@ -94,7 +97,7 @@ as `previous_vault_backup`, and moved 1.0.0 leftovers as
 
 Agent-Vault writes backups on its own in two cases, into
 `.agentvault/backups/`: before migrating a 1.0.0 vault to the current format
-(`pre-migration-1.1-<time>.zip`) and before `restore --force` replaces a vault
+(`pre-migration-<1.0 or 1.1>-<time>.zip`) and before `restore --force` replaces a vault
 (`pre-restore-<time>.zip`). They are never deleted automatically. `status`
 lists them, `verify` reminds you they exist, and `forget` names the ones that
 may still contain the memory it removed. Delete them when you no longer need

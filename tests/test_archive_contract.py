@@ -152,3 +152,91 @@ def test_a_backup_larger_than_100_mib_round_trips(tmp_path: Path) -> None:
     peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     if sys.platform != "darwin" and os.environ.get("AGENT_VAULT_TEST_SRC") is None:
         assert max(peak_kib, before) < 160 * 1024, f"restore peaked at {peak_kib} KiB"
+
+
+def test_ctrl_c_while_a_member_is_opened_stays_an_interrupt(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl+C at the instant zipfile opens a member must surface as an interrupt.
+
+    Without protection the archive object can no longer be closed: the
+    interrupt becomes a ValueError and Python prints tracebacks at exit.
+    """
+    import gc
+    import signal
+    import zipfile
+
+    from agent_vault.lifecycle import backup
+
+    real_open = zipfile.ZipFile.open
+
+    def open_then_interrupt(self: zipfile.ZipFile, name: object, mode: str = "r", **kw: object):  # type: ignore[no-untyped-def]
+        member = real_open(self, name, mode, **kw)  # type: ignore[arg-type]
+        if mode == "w" and getattr(name, "filename", name) == "context.db":
+            signal.raise_signal(signal.SIGINT)
+        return member
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", open_then_interrupt)
+    destination = tmp_path / "out" / "vault.zip"
+    with pytest.raises(KeyboardInterrupt):
+        backup(project, destination)
+    gc.collect()  # an unclosable archive object would complain here
+    assert not destination.exists()
+    assert not [entry for entry in destination.parent.iterdir() if entry.suffix == ".tmp"]
+
+
+@pytest.mark.parametrize("entries", [4, 70_000], ids=["one-extra", "zip64-directory"])
+def test_restore_refuses_a_large_directory_before_parsing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: int
+) -> None:
+    """zipfile holds every directory entry in memory; the count is checked first."""
+    import zipfile
+
+    import agent_vault.lifecycle as lifecycle_module
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import restore
+
+    archive = tmp_path / "many.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for index in range(entries):
+            bundle.writestr(f"m{index}", b"")
+
+    class NeverParsed:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("the whole central directory was parsed")
+
+    monkeypatch.setattr(lifecycle_module.zipfile, "ZipFile", NeverParsed)
+    with pytest.raises(LifecycleError, match="unexpected, duplicate, or missing files"):
+        restore(tmp_path / "target", archive)
+    assert not (tmp_path / "target" / ".agentvault").exists()
+
+
+def test_a_zip64_record_cannot_hide_a_large_directory_behind_a_small_classic_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """zipfile uses a ZIP64 end record whenever its locator is present, whatever the
+    classic record says; the check must read the same record."""
+    import struct
+
+    import agent_vault.lifecycle as lifecycle_module
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import restore
+
+    body = b"\0" * 4096
+    zip64_at = len(body)
+    zip64 = struct.pack(
+        "<4sQ2H2L4Q", b"PK\x06\x06", 44, 45, 45, 0, 0, 3_000_000, 3_000_000, 200_000_000, 0
+    )
+    locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, zip64_at, 1)
+    classic = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 3, 3, 200, 0, 0)
+    archive = tmp_path / "crafted.zip"
+    archive.write_bytes(body + zip64 + locator + classic)
+
+    class NeverParsed:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise AssertionError("the whole central directory was parsed")
+
+    monkeypatch.setattr(lifecycle_module.zipfile, "ZipFile", NeverParsed)
+    with pytest.raises(LifecycleError):
+        restore(tmp_path / "target", archive)
+    assert not (tmp_path / "target" / ".agentvault").exists()

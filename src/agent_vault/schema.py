@@ -18,7 +18,7 @@ CURRENT_VERSION: Version = (2, 0)
 LEGACY_VERSIONS: frozenset[Version] = frozenset({(1, 0), (1, 1)})
 SUPPORTED_VERSIONS: frozenset[Version] = LEGACY_VERSIONS | {CURRENT_VERSION}
 
-_VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})")
+_VERSION = re.compile(r"(\d{1,6})\.(\d{1,6})", re.ASCII)
 
 CURRENT_DDL = """
 CREATE TABLE metadata (
@@ -62,7 +62,6 @@ _CURRENT_TABLES = {
     "memories": set(MEMORIES_COLUMNS),
     "memory_tags": {"memory_id", "tag_token"},
 }
-_CURRENT_INDEXES = {"memories_sort_idx", "memories_kind_token_idx", "memory_tags_tag_token_idx"}
 
 # Tables a 1.x database may contain, and the columns every 1.x vault has.
 _LEGACY_OPTIONAL_TABLES = {"metadata", "schema_migrations", "memory_tags"}
@@ -159,6 +158,33 @@ def _check_constraints(connection: sqlite3.Connection, tables: set[str], message
             raise RepositoryError(message)
 
 
+_AROUND_PUNCTUATION = re.compile(r"\s*([(),])\s*")
+_QUOTED_TABLE_NAME = re.compile(r'^CREATE TABLE "([a-z_]+)"')
+
+
+def _normalized(sql: str) -> str:
+    """A statement with layout-only differences removed.
+
+    SQLite stores each CREATE statement as it was written, and rewrites a
+    renamed table's statement with the new name in quotes. Whitespace (which
+    never joins two words when removed next to punctuation) and the quotes
+    around that one table name are therefore ignored. Nothing else is:
+    quotes elsewhere can turn keywords into a type name and drop constraints.
+    """
+    compact = _AROUND_PUNCTUATION.sub(r"\1", " ".join(sql.split()))
+    return _QUOTED_TABLE_NAME.sub(r"CREATE TABLE \1", compact)
+
+
+def _canonical_objects() -> set[tuple[str, str, str]]:
+    """``(type, name, statement)`` for every object CURRENT_DDL creates."""
+    objects = set()
+    for statement in (part.strip() for part in CURRENT_DDL.split(";")):
+        if statement:
+            kind = "index" if statement.upper().startswith("CREATE INDEX") else "table"
+            objects.add((kind, statement.split()[2], _normalized(statement)))
+    return objects
+
+
 def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     """Refuse databases whose layout is not one Agent-Vault produced.
 
@@ -173,11 +199,18 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     if others:
         raise RepositoryError("Agent-Vault database contains unexpected triggers or views")
     if version == CURRENT_VERSION:
-        if tables != set(_CURRENT_TABLES) or indexes != _CURRENT_INDEXES:
+        # Schema 2.0 databases are only ever created from CURRENT_DDL (new
+        # vaults and migrations alike), so every statement must match it:
+        # this also rules out CHECK constraints, collations or index changes
+        # that a crafted database could carry.
+        found = {
+            (str(kind), str(name), _normalized(str(sql)))
+            for kind, name, sql in connection.execute(
+                "SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
+            ).fetchall()
+        }
+        if found != _canonical_objects() or tables != set(_CURRENT_TABLES):
             raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
-        for table, columns in _CURRENT_TABLES.items():
-            if _columns(connection, table) != columns:
-                raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
         _check_constraints(
             connection, tables, "Agent-Vault database layout does not match schema 2.0"
         )

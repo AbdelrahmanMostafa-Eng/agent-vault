@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import errno
 import math
 import os
 import sys
@@ -22,7 +23,7 @@ import time
 from pathlib import Path
 from types import TracebackType
 
-from .errors import RepositoryError, VaultBusyError, storage_error
+from .errors import RepositoryError, VaultBusyError, describe_os_error, storage_error
 from .fs import reject_link
 
 LOCK_FILENAME = ".operation.lock"
@@ -37,6 +38,7 @@ _OPEN_FLAGS = (
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
+_READ_FLAGS = (_OPEN_FLAGS & ~(os.O_RDWR | os.O_CREAT)) | os.O_RDONLY
 
 
 def lock_timeout() -> float:
@@ -162,7 +164,28 @@ class VaultLock:
         except FileNotFoundError as exc:
             raise RepositoryError("Agent-Vault repository is not initialized") from exc
         except OSError as exc:
-            raise storage_error("Unable to acquire the Agent-Vault operation lock", exc) from exc
+            # A shared lock needs only read access to an existing lock file, so
+            # reading still works on a read-only file system or copy, where no
+            # writer can run anyway.
+            if self.exclusive or exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                raise storage_error(
+                    "Unable to acquire the Agent-Vault operation lock", exc
+                ) from exc
+            try:
+                fd = os.open(self.path, _READ_FLAGS)
+            except FileNotFoundError as missing:
+                # Without a lock file nothing can exclude writers, and a read-only
+                # mount does not prove there are none (another mount may be
+                # writable), so reading without the lock is refused.
+                raise RepositoryError(
+                    "This vault has no lock file and one cannot be created here "
+                    f"({describe_os_error(exc)}); open it once where it is writable, "
+                    "or read a writable copy"
+                ) from missing
+            except OSError as retry:
+                raise storage_error(
+                    "Unable to acquire the Agent-Vault operation lock", retry
+                ) from retry
         return fd
 
     def _is_current(self, fd: int) -> bool:
@@ -175,7 +198,7 @@ class VaultLock:
 
     def acquire(self) -> None:
         """Wait for the lock, up to the configured timeout."""
-        if self._fd is not None:
+        if self.held:
             raise RepositoryError("Agent-Vault lock is already held by this operation")
         if not self.storage.is_dir():
             raise RepositoryError("Agent-Vault repository is not initialized")

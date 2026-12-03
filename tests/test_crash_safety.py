@@ -355,3 +355,42 @@ def test_archive_written_by_a_killed_backup_is_never_published(tmp_path: Path) -
         if leftover.is_file():
             with zipfile.ZipFile(leftover) as bundle:
                 assert "context.key" in bundle.namelist()
+
+
+def test_the_interrupt_message_does_not_claim_more_than_is_true(tmp_path: Path) -> None:
+    """Interrupted after the upgrade of a 1.0.0 vault and before the memory is stored.
+
+    The vault is consistent, but the command did part of its work: the message
+    must not say that nothing changed.
+    """
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    result = drive(
+        "interrupt",
+        "record",
+        "after upgrade",
+        "--path",
+        str(root),
+        step=("migrate.committed", 1),
+    )
+    assert result.returncode == INTERRUPTED
+    assert "changed nothing" not in result.stderr
+    assert "status" in result.stderr
+    status = json.loads(run_cli("status", str(root)).stdout)
+    assert status["schema_version"] == "2.0"
+    assert "after upgrade" not in run_cli("fetch", str(root)).stdout
+
+
+def test_a_killed_automatic_backup_leaves_no_key_behind(tmp_path: Path) -> None:
+    """The temporary archive of an automatic backup holds the key; the next writer removes it."""
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    result = drive("crash", "migrate", str(root), step=("backup.archive-written", 1))
+    assert result.returncode == CRASHED
+    backups = root / ".agentvault" / "backups"
+    assert [entry for entry in backups.iterdir() if entry.name.endswith(".tmp")]
+    assert json.loads(run_cli("status", str(root)).stdout)["automatic_backups"] == []
+
+    assert run_cli("migrate", str(root)).returncode == 0
+
+    assert not [entry for entry in backups.iterdir() if entry.name.endswith(".tmp")]
+    listed = json.loads(run_cli("status", str(root)).stdout)["automatic_backups"]
+    assert len(listed) == 1 and listed[0].startswith("pre-migration-1.1-")

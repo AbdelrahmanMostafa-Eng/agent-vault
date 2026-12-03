@@ -14,7 +14,7 @@ moves to `2.0`; see "Upgrading" below.
 - Vaults and backup archives made by 1.0.0 keep working. Reading a 1.0.0 vault
   does not upgrade it or change its memories. The first write, or `agent-vault migrate`, upgrades it to
   internal schema 2.0 in one transaction, after writing a verified backup to
-  `.agentvault/backups/pre-migration-1.1-<time>.zip`.
+  `.agentvault/backups/pre-migration-<1.0 or 1.1>-<time>.zip`.
 - Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
   2.0 is newer than this release"). Upgrade every agent that shares a vault,
   and stop 1.0.0 agents before upgrading: 1.0.0 readers do not take the lock.
@@ -92,6 +92,57 @@ moves to `2.0`; see "Upgrading" below.
 - Documentation named files and errors that did not exist and omitted
   `--offset`.
 
+### Fixed during the 1.1.0 review
+
+These were found by independent reviews of the new code before release.
+
+- A power loss right after `record` or `forget` reported success could undo the
+  change: the journal's deletion (the commit) is now synced to disk
+  (`synchronous = EXTRA`).
+- `forget` works on a vault still in the 1.0.0 format that holds a memory that
+  no longer decrypts, which used to block every command.
+- Leftovers of a 1.0.0 restore next to an existing vault are made Git-ignored
+  and moved into `backups/` by `verify --repair`.
+- The upgrade from 1.0.0 builds every table from the current definitions and
+  checks the result before it commits; schema 2.0 databases must match those
+  definitions exactly, so a crafted archive cannot bring its own constraints.
+- `verify --repair` no longer removes a temporary vault directory that a slow
+  `init` or restore is still building, and the next write removes what a killed
+  automatic backup left in `backups/` (it holds the key).
+- Ctrl+C while a backup archive is being written is reported as an interrupt;
+  its message no longer claims that nothing changed.
+- Reading works on a read-only file system, using a read-only lock file. A vault
+  that has no lock file yet (the oldest 1.0.0 vaults) is refused there with a
+  message saying how to read it, because reading without the lock is not safe.
+- Error messages escape newlines and tabs, and suggested repair commands quote
+  the path.
+- A `..` after a symlink no longer skips the check of who owns that symlink.
+- Timestamps before year 1000 or at the edges of the supported range no longer
+  break the order of memories or make a vault unreadable.
+- `restore` refuses an archive with more than three members, or a large
+  directory, before parsing it, reading the archive's end records exactly as
+  Python's `zipfile` does and from the same open file.
+- A `restore` that succeeded is no longer reported as failed when another agent
+  writes to the restored vault at once; every check runs before the switch.
+- Saved directories in `backups/` (a replaced vault that could not be verified,
+  moved 1.0.0 leftovers) are listed by `status`, `verify` and `forget`.
+- A killed `backup` leaves its unfinished archive inside a directory that Git
+  ignores, not as a file `git add` would pick up.
+- Suggested repair commands on Windows quote the path for both cmd.exe and
+  PowerShell, or leave it out when no quoting is safe.
+- New timestamps are parsed the same way on Python 3.10 and later versions.
+- The parent-directory link check follows links the way the system does.
+- A 1.0.0-format vault whose search index 1.0.0 left stale can still be backed
+  up before it is upgraded; the stale index is reported as a warning.
+- Deleting a temporary directory removes its `.gitignore` last, so an
+  interruption never leaves a key or a database copy visible to Git.
+- A folder that holds another vault's database and key is refused as a backup
+  destination whatever it is called (a bind mount or network share).
+- Two backups to the same path no longer remove each other's working
+  directories: directories in use are locked, and only stale, unlocked ones
+  are removed.
+- Timestamps must use ASCII digits.
+
 ### Added
 
 - `agent-vault forget ID` deletes one memory and its index entries, overwriting
@@ -104,8 +155,9 @@ moves to `2.0`; see "Upgrading" below.
   key, rollback journal.
 - Environment variable `AGENT_VAULT_LOCK_TIMEOUT`; `AGENT_VAULT_DEBUG` for
   tracebacks of unexpected internal errors.
-- Exit code 130 for Ctrl+C. Each change takes effect in one atomic step, so an
-  interrupted command has either completed or changed nothing.
+- Exit code 130 for Ctrl+C. Each change to the vault is atomic, so an interrupted
+  command leaves it consistent, though possibly with only some of the command's
+  steps done (for example an upgrade).
 - `py.typed`; the version is defined once, in `agent_vault.__version__`.
 - Tests that kill a real process at every crash point of every mutating
   command, multiprocess stress tests, Hypothesis property tests, fuzzing of

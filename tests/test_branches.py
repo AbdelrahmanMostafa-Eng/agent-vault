@@ -965,3 +965,256 @@ def test_shape_check_requires_the_tag_rows_reference_to_their_memory() -> None:
         complete.close()
     finally:
         connection.close()
+
+
+def test_central_directory_check_refuses_malformed_end_records(tmp_path: Path) -> None:
+    import io
+    import struct
+
+    def check(tail: bytes) -> None:
+        archive_module.check_central_directory(io.BytesIO(b"x" * 64 + tail))
+
+    eocd = struct.Struct("<4s4H2LH")
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        check(b"no end record here")
+    with pytest.raises(LifecycleError, match="invalid or damaged"):
+        check(b"PK\x05\x06\x00")  # cut short
+    zip64 = eocd.pack(b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    with pytest.raises(LifecycleError, match="unexpected, duplicate, or missing"):
+        check(zip64)  # markers without a ZIP64 record: zipfile counts 65535 entries
+    for offset in (10, 10**9):  # a locator pointing outside the file
+        locator = struct.pack("<4sLQL", b"PK\x06\x07", 0, offset, 1)
+        # Refused either way; which message depends on the Python patch release,
+        # because the check uses zipfile's own reader (newer ones reject the bad
+        # locator, older ones fall back to the classic record's 65535 entries).
+        with pytest.raises(LifecycleError, match="invalid or damaged|unexpected, duplicate"):
+            check(locator + zip64)
+    oversized = eocd.pack(b"PK\x05\x06", 0, 0, 3, 3, 100_000, 0, 0)
+    with pytest.raises(LifecycleError, match="unsafe member"):
+        check(oversized)
+    with pytest.raises(LifecycleError, match="could not be read"):
+        archive_module.verify_archive(tmp_path / "missing.zip")
+
+
+def test_read_only_lock_fallback_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import agent_vault.locking as locking
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+
+    def denied(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_CREAT:
+            raise OSError(errno.EROFS, "read-only")
+        raise OSError(errno.EIO, "io")
+
+    monkeypatch.setattr(locking.os, "open", denied)
+    with pytest.raises(RepositoryError, match="operation lock"):
+        locking.VaultLock(storage, exclusive=False, timeout=0).acquire()
+
+    def missing(path: object, flags: int, *args: object) -> int:
+        if flags & os.O_CREAT:
+            raise OSError(errno.EACCES, "denied")
+        raise FileNotFoundError(errno.ENOENT, "gone")
+
+    monkeypatch.setattr(locking.os, "open", missing)
+    with pytest.raises(RepositoryError, match="no lock file"):
+        locking.VaultLock(storage, exclusive=False, timeout=0).acquire()
+
+
+def test_legacy_layouts_need_their_keys_and_tag_reference(tmp_path: Path) -> None:
+    from tests.helpers import copy_fixture
+
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    database = root / ".agentvault" / "context.db"
+    with closing(sqlite3.connect(database)) as connection:
+        connection.executescript(
+            """
+            PRAGMA foreign_keys = OFF;
+            CREATE TABLE loose_tags (memory_id TEXT NOT NULL, tag_token TEXT NOT NULL,
+                                     PRIMARY KEY (memory_id, tag_token));
+            INSERT INTO loose_tags SELECT * FROM memory_tags;
+            DROP TABLE memory_tags;
+            ALTER TABLE loose_tags RENAME TO memory_tags;
+            """
+        )
+        with pytest.raises(RepositoryError, match="recognized 1.x layout"):
+            schema.check_shape(connection, (1, 1))
+        connection.executescript(
+            """
+            CREATE TABLE loose_project (id INTEGER, project_id TEXT, name TEXT,
+                                        root_path TEXT, created_at TEXT);
+            INSERT INTO loose_project SELECT id, project_id, name, root_path, created_at
+                FROM project;
+            DROP TABLE project;
+            ALTER TABLE loose_project RENAME TO project;
+            """
+        )
+        with pytest.raises(RepositoryError, match="recognized 1.x layout"):
+            schema.check_shape(connection, (1, 1))
+
+
+def test_interrupts_are_not_held_back_off_the_main_thread() -> None:
+    import threading
+
+    entered: list[bool] = []
+
+    def worker() -> None:
+        with archive_module._uninterrupted():
+            entered.append(True)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join()
+    assert entered == [True]
+
+
+def test_layouts_written_by_the_first_1_1_0_build_are_accepted() -> None:
+    """The first merged 1.1.0 build upgraded 1.0.0 vaults with these exact statements.
+
+    They define the same tables as the current ones, written differently, and
+    such vaults must keep opening.
+    """
+    statements = [
+        "CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)",
+        "CREATE TABLE project ( id INTEGER PRIMARY KEY CHECK (id = 1), project_id TEXT NOT NULL "
+        "UNIQUE, name TEXT NOT NULL, root_path TEXT NOT NULL, created_at TEXT NOT NULL )",
+        "CREATE TABLE memories_v2 (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, sort_key TEXT "
+        "NOT NULL, kind_token TEXT NOT NULL, payload BLOB NOT NULL)",
+        'ALTER TABLE memories_v2 RENAME TO "memories"',
+        "CREATE TABLE memory_tags (memory_id TEXT NOT NULL REFERENCES memories(id) ON DELETE "
+        "CASCADE, tag_token TEXT NOT NULL, PRIMARY KEY (memory_id, tag_token))",
+        "CREATE INDEX memories_sort_idx ON memories(sort_key DESC, id DESC)",
+        "CREATE INDEX memories_kind_token_idx ON memories(kind_token)",
+        "CREATE INDEX memory_tags_tag_token_idx ON memory_tags(tag_token)",
+    ]
+    connection = sqlite3.connect(":memory:")
+    try:
+        for statement in statements:
+            connection.execute(statement)
+        assert any(
+            '"memories"' in str(row[0])
+            for row in connection.execute("SELECT sql FROM sqlite_master WHERE name = 'memories'")
+        )
+        schema.check_shape(connection, schema.CURRENT_VERSION)
+        connection.execute("DROP INDEX memories_kind_token_idx")
+        connection.execute("CREATE INDEX memories_kind_token_idx ON memories(kind_token DESC)")
+        with pytest.raises(RepositoryError, match="does not match schema 2.0"):
+            schema.check_shape(connection, schema.CURRENT_VERSION)
+    finally:
+        connection.close()
+
+
+def test_stale_temporary_directory_cleanup_branches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from agent_vault.vault import discard_root_temp_dir, make_root_temp_dir
+
+    root = tmp_path / "project"
+    root.mkdir()
+    long_ago = time.time() - 3600
+
+    def age(directory: Path) -> None:
+        for path in (directory, directory / ".operation.lock"):
+            if path.exists():
+                os.utime(path, (long_ago, long_ago))
+
+    building = make_root_temp_dir(root)  # this process holds its lock
+    abandoned = root / ".agentvault.tmp-00000000000000000000000000000001"
+    abandoned.mkdir(mode=0o700)
+    (abandoned / ".operation.lock").write_bytes(b"")
+    try:
+        age(building)
+        age(abandoned)
+        assert lifecycle_module._remove_stale_root_temporaries(root) == [abandoned.name]
+        assert building.exists() and not abandoned.exists()
+        abandoned.mkdir(mode=0o700)
+        age(abandoned)
+        with monkeypatch.context() as context:
+            context.setattr(fs, "remove_tree", _raise(OSError(errno.EACCES, "denied")))
+            assert lifecycle_module._remove_stale_root_temporaries(root) == []
+    finally:
+        discard_root_temp_dir(building)
+    assert not building.exists()
+
+
+def test_restore_switch_removes_journal_files_of_the_old_database(project: Path) -> None:
+    from agent_vault.vault import VaultPaths
+
+    paths = VaultPaths(project)
+    for suffix in ("-journal", "-wal", "-shm"):
+        Path(f"{paths.db}{suffix}").write_bytes(b"not a journal")
+    lifecycle_module._release_sidecars(paths)
+    for suffix in ("-journal", "-wal", "-shm"):
+        assert not Path(f"{paths.db}{suffix}").exists()
+
+
+def test_verify_archive_refuses_damage_and_manifest_differences(
+    project: Path, tmp_path: Path
+) -> None:
+    import zipfile
+
+    from agent_vault.lifecycle import backup
+
+    archive = tmp_path / "vault.zip"
+    backup(project, archive)
+    manifest = archive_module.verify_archive(archive)
+    with pytest.raises(LifecycleError, match="not written correctly"):
+        archive_module.verify_archive(archive, {**manifest, "memory_count": 99})
+
+    with zipfile.ZipFile(archive) as bundle:
+        members = {name: bundle.read(name) for name in bundle.namelist()}
+    mismatched = tmp_path / "mismatched.zip"
+    with zipfile.ZipFile(mismatched, "w") as bundle:
+        for name, data in members.items():
+            bundle.writestr(name, data + b"x" if name == "context.key" else data)
+    with pytest.raises(LifecycleError, match="does not match its manifest"):
+        archive_module.verify_archive(mismatched)
+
+    damaged = tmp_path / "damaged.zip"
+    raw = bytearray(archive.read_bytes())
+    start = raw.find(b"SQLite format 3")
+    raw[start + 100] ^= 0xFF
+    damaged.write_bytes(bytes(raw))
+    with pytest.raises(LifecycleError, match="invalid or damaged|does not match"):
+        archive_module.verify_archive(damaged)
+
+
+def test_central_directory_check_with_the_end_record_at_the_start() -> None:
+    import io
+    import struct
+
+    eocd = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0)
+    with pytest.raises(LifecycleError, match="unexpected, duplicate, or missing"):
+        archive_module.check_central_directory(io.BytesIO(eocd))
+
+
+def test_installing_retries_a_rename_that_windows_refuses_briefly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agent_vault.vault as vault_module
+
+    source = tmp_path / "source"
+    source.mkdir()
+    real_rename = os.rename
+    refusals = {"left": 2}
+
+    def busy_then_free(src: object, dst: object) -> None:
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise PermissionError(errno.EACCES, "in use")
+        real_rename(src, dst)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(vault_module.os, "rename", busy_then_free)
+    monkeypatch.setattr(vault_module.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(vault_module.sys, "platform", "win32")
+    vault_module._rename_directory(source, tmp_path / "installed")
+    assert (tmp_path / "installed").is_dir() and refusals["left"] == 0
+
+    monkeypatch.setattr(vault_module.sys, "platform", "linux")
+    refusals["left"] = 1
+    (tmp_path / "again").mkdir()
+    with pytest.raises(PermissionError):
+        vault_module._rename_directory(tmp_path / "again", tmp_path / "elsewhere")

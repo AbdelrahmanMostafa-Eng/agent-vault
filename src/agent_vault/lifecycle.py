@@ -24,6 +24,7 @@ from .archive import (
     FREE_SPACE_MARGIN,
     MANIFEST_NAME,
     build_manifest,
+    check_central_directory,
     inspect_archive,
     parse_manifest,
     snapshot_database,
@@ -37,6 +38,7 @@ from .errors import AgentVaultError, LifecycleError, RepositoryError, Validation
 from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
 from .legacy import recover_restore
 from .locking import VaultLock
+from .output import shell_command
 from .validation import (
     canonical_sort_key,
     normalize_root,
@@ -48,29 +50,37 @@ from .validation import (
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
+    PENDING_KEY_FILENAME,
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
+    STALE_AFTER_SECONDS,
     Session,
     VaultPaths,
     _session,
     automatic_backups,
     count_memories,
     decode_row,
+    discard_locked_dir,
+    discard_root_temp_dir,
+    display_id,
     encode_payload,
     finalize_pending_key,
     insert_tags,
     install_root_temp_dir,
     legacy_restore_leftovers,
     legacy_rotation_dirs,
+    make_locked_dir,
     make_root_temp_dir,
     migrate_database,
     migrate_locked,
+    move_aside_legacy_restore_leftovers,
     move_aside_legacy_rotations,
     open_vault,
     protect_storage,
     read_project,
     recover,
     refuse_legacy_leftovers,
+    remove_if_abandoned,
     resolve_key,
     root_temp_dirs,
     stored_key_id,
@@ -105,9 +115,9 @@ def _git_warnings(root: Path) -> tuple[list[str], list[str]]:
     return tracked, warnings
 
 
-def check_session(session: Session) -> dict[str, Any]:
+def check_session(session: Session, *, strict_index: bool = True) -> dict[str, Any]:
     """Verify everything a session can see; raise on the first fatal problem."""
-    count, warnings = check_contents(session)
+    count, warnings = check_contents(session, strict_index=strict_index)
     return {
         "status": "ok",
         "schema_version": schema.format_version(session.version),
@@ -120,12 +130,17 @@ def check_session(session: Session) -> dict[str, Any]:
     }
 
 
-def check_contents(session: Session) -> tuple[int, list[str]]:
-    """Check the database, every memory and the index; return the count and warnings."""
+def check_contents(session: Session, *, strict_index: bool = True) -> tuple[int, list[str]]:
+    """Check the database, every memory and the index; return the count and warnings.
+
+    ``strict_index=False`` turns index problems of a 1.0.0-format vault into a
+    warning: 1.1 does not use that index (it filters such vaults by decrypting),
+    and the repair upgrades the vault, which a backup should not require.
+    """
     connection = session.connection
     if db.integrity_problems(connection):
         raise LifecycleError("Agent-Vault database integrity check failed")
-    validate_timestamp(session.project["created_at"], "project created_at")
+    validate_timestamp(session.project["created_at"], "project created_at", stored=True)
     columns = "id, created_at, payload" + ("" if session.legacy else ", sort_key, kind_token")
     has_legacy_index = session.legacy and schema.table_exists(connection, "memory_tags")
     if has_legacy_index:
@@ -146,10 +161,12 @@ def check_contents(session: Session) -> tuple[int, list[str]]:
         except RepositoryError as exc:
             if "does not match the identifier" in str(exc):
                 raise LifecycleError(str(exc)) from exc
-            raise LifecycleError(f"Memory {row['id']} failed integrity verification") from exc
+            raise LifecycleError(
+                f"Memory {display_id(row['id'])} failed integrity verification"
+            ) from exc
         if memory.created_at != row["created_at"]:
             raise LifecycleError(f"Memory {memory.id} timestamp is inconsistent")
-        validate_timestamp(row["created_at"], "memory row created_at")
+        validate_timestamp(row["created_at"], "memory row created_at", stored=True)
         if session.keys is not None:
             keys = session.keys
             expected_kind = index_token(keys.index_key, "kind", memory.kind)
@@ -171,12 +188,15 @@ def check_contents(session: Session) -> tuple[int, list[str]]:
         count += 1
     if any(tags.values()):
         index_problems += len(tags)
+    warnings = []
     if index_problems:
-        raise LifecycleError(
+        message = (
             f"The search index does not match the encrypted memories ({index_problems} "
             "problem(s)); run 'agent-vault verify --repair' to rebuild it from the payloads"
         )
-    warnings = []
+        if strict_index or not session.legacy:
+            raise LifecycleError(message)
+        warnings.append(message)
     if invalid_text:
         warnings.append(
             f"{len(invalid_text)} memory(ies) recorded by an older version contain characters "
@@ -199,7 +219,7 @@ def status(root: Path) -> dict[str, Any]:
         "incomplete_initializations": [path.name for path in root_temp_dirs(paths.root)],
     }
     if result["interrupted_restore"]:
-        result["repair"] = f"agent-vault verify --repair {paths.root}"
+        result["repair"] = shell_command("agent-vault", "verify", "--repair", str(paths.root))
     if not paths.storage.exists() and not fs.is_link(paths.storage):
         return result
     if fs.is_link(paths.storage) or not paths.storage.is_dir():
@@ -298,16 +318,13 @@ def _remove_stale_root_temporaries(root: Path) -> list[str]:
 
     They never hold the only copy of anything: a killed init held a new,
     empty vault, and a killed restore a copy of its archive. Only directories
-    untouched for ten minutes are removed, so a running init is not disturbed.
+    untouched for ten minutes and not locked by a running command are removed.
     """
     removed = []
-    now = time.time()
     for directory in root_temp_dirs(root):
         try:
-            if fs.is_link(directory) or now - directory.lstat().st_mtime < _STALE_AFTER_SECONDS:
-                continue
-            fs.remove_tree(directory)
-            removed.append(directory.name)
+            if remove_if_abandoned(directory):
+                removed.append(directory.name)
         except OSError:
             continue
     return removed
@@ -345,6 +362,12 @@ def _repair(root: Path) -> dict[str, Any]:
         recover(paths)
         if had_rotation:
             actions.append("resolved an interrupted 1.0.0 key rotation")
+        moved = move_aside_legacy_restore_leftovers(paths)
+        if moved is not None:
+            actions.append(
+                "moved what an interrupted 1.0.0 restore left next to this vault (an older "
+                f"database and key) into {moved}"
+            )
         migration = migrate_locked(paths)
         if migration["status"] == "migrated":
             actions.append(
@@ -386,6 +409,13 @@ def _refuse_vault_destination(part: str) -> LifecycleError:
     )
 
 
+def _looks_like_vault(directory: Path) -> bool:
+    has_key = any(
+        os.path.lexists(directory / name) for name in (KEY_FILENAME, PENDING_KEY_FILENAME)
+    )
+    return has_key and os.path.lexists(directory / DATABASE_FILENAME)
+
+
 def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     """Refuse destinations inside any vault directory, however they are spelled."""
     candidate = Path(archive).expanduser()
@@ -399,6 +429,12 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     for ancestor in (resolved.parent, *resolved.parent.parents):
         if ancestor.exists() and fs.same_file(ancestor, paths.storage):
             raise _refuse_vault_destination(ancestor.name)
+    # Another project's vault can be reached under any name (a bind mount, a
+    # network share), so a folder that holds a vault's database and key is
+    # refused as well.
+    for ancestor in (resolved.parent, *resolved.parent.parents):
+        if _looks_like_vault(ancestor):
+            raise _refuse_vault_destination(ancestor.name or str(ancestor))
     if os.path.lexists(resolved):
         info = os.stat(resolved)
         if info.st_nlink > 1:
@@ -412,31 +448,25 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     return resolved
 
 
-_STALE_AFTER_SECONDS = 600
-
-
 def _remove_stale_backup_temporaries(destination: Path) -> None:
     """Delete what a killed backup to the same destination left behind.
 
     A temporary archive contains the key, so it must not linger. Only names
-    that this module creates for this destination, older than ten minutes
-    (so a concurrent backup to the same path is not disturbed), are removed.
+    that this module creates for this destination are considered, and only
+    when they are ten minutes old and no running backup holds their lock.
     """
     pattern = re.compile(
         rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[A-Za-z0-9_]+)"
     )
-    now = time.time()
     for entry in destination.parent.iterdir():
         if not pattern.fullmatch(entry.name) or fs.is_link(entry):
             continue
         try:
-            if now - entry.lstat().st_mtime < _STALE_AFTER_SECONDS:
-                continue
             if entry.is_dir():
-                fs.remove_tree(entry)
-            else:
-                entry.unlink()
-        except OSError:
+                remove_if_abandoned(entry)
+            elif time.time() - entry.lstat().st_mtime >= STALE_AFTER_SECONDS:
+                entry.unlink()  # a temporary archive file written by an earlier release
+        except (OSError, AgentVaultError):
             continue
 
 
@@ -452,11 +482,11 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         raise LifecycleError("Unable to create the backup destination directory") from exc
     with open_vault(paths, write=False) as session:
         _remove_stale_backup_temporaries(destination)
-        check_session(session)
-        scratch = destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
-        fs.make_private_dir(scratch)
+        checked = check_session(session, strict_index=False)
+        scratch = make_locked_dir(
+            destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
+        )
         try:
-            fs.ensure_self_ignoring(scratch)
             snapshot = scratch / DATABASE_FILENAME
             snapshot_database(paths.db, snapshot)
             fs.durable_step("backup.snapshot-written")
@@ -465,14 +495,14 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         except (OSError, sqlite3.Error) as exc:
             raise LifecycleError("Unable to create backup archive") from exc
         finally:
-            fs.remove_tree(scratch)
+            discard_locked_dir(scratch)
     result: dict[str, Any] = {
         "status": "backed-up",
         "archive": str(destination),
         "memory_count": manifest["memory_count"],
         "project_id": manifest["project_id"],
         "format_version": manifest["version"],
-        "warnings": [],
+        "warnings": list(checked["warnings"]),
     }
     if exposed_to_git(destination):
         result["warnings"].append(
@@ -488,16 +518,20 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
 def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
     """Extract, check and verify an archive into ``staging``; migrate it to schema 2.0."""
     try:
-        with zipfile.ZipFile(source) as bundle:
-            infos = inspect_archive(bundle)
-            declared = sum(info.file_size for info in infos.values())
-            if fs.free_bytes(staging) < declared + FREE_SPACE_MARGIN:
-                raise LifecycleError("Not enough free space to restore this backup")
-            manifest = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
-            db_digest, _ = stream_member(
-                bundle, infos[DATABASE_FILENAME], staging / DATABASE_FILENAME
-            )
-            key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], staging / KEY_FILENAME)
+        # One open file serves the directory check and zipfile, so the archive
+        # cannot be replaced in between.
+        with source.open("rb") as raw:
+            check_central_directory(raw)
+            with zipfile.ZipFile(raw) as bundle:
+                infos = inspect_archive(bundle)
+                declared = sum(info.file_size for info in infos.values())
+                if fs.free_bytes(staging) < declared + FREE_SPACE_MARGIN:
+                    raise LifecycleError("Not enough free space to restore this backup")
+                manifest = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
+                db_digest, _ = stream_member(
+                    bundle, infos[DATABASE_FILENAME], staging / DATABASE_FILENAME
+                )
+                key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], staging / KEY_FILENAME)
     except AgentVaultError:
         raise
     except ARCHIVE_ERRORS as exc:
@@ -510,7 +544,9 @@ def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
     try:
         summary = summarize_database(staging / DATABASE_FILENAME, master)
     except RepositoryError as exc:
-        raise LifecycleError("Database or encrypted payload failed integrity verification") from exc
+        raise LifecycleError(
+            f"Database or encrypted payload failed integrity verification: {exc}"
+        ) from exc
     expected = (manifest["project_id"], manifest["schema_version"], manifest["memory_count"])
     if (summary.project_id, summary.schema_version, summary.memory_count) != expected or (
         manifest.get("key_id") not in (None, summary.key_id)
@@ -634,8 +670,8 @@ def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
         install_root_temp_dir(temporary, paths)
         temporary = None
     finally:
-        if temporary is not None and temporary.exists():
-            fs.remove_tree(temporary)
+        if temporary is not None:
+            discard_root_temp_dir(temporary)
     return manifest
 
 
@@ -687,10 +723,10 @@ def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, 
         manifest, preserved, leftovers = _restore_over(paths, source)
     else:
         manifest = _restore_new(paths, source)
-    with open_vault(paths, write=False) as session:
-        verified = check_session(session)
-    if verified["memory_count"] != manifest["memory_count"]:
-        raise LifecycleError("Restored memory count does not match backup manifest")
+    # Every check ran on the staged copy before the switch (_verify_staged).
+    # Re-checking afterwards would only race with agents that write to the
+    # restored vault, and a failure then would hide where the replaced vault
+    # was saved.
     result: dict[str, Any] = {
         "status": "restored",
         "archive": str(source),
@@ -764,9 +800,13 @@ def rotate_key(root: Path) -> dict[str, Any]:
 
 
 def forget(root: Path, memory_id: str) -> dict[str, Any]:
-    """Delete one memory and its index rows, overwriting the freed database space."""
+    """Delete one memory and its index rows, overwriting the freed database space.
+
+    A 1.0.0 vault is not upgraded first: the upgrade refuses while any memory
+    fails to decrypt, and removing such a memory is what ``forget`` is for.
+    """
     memory_id = validate_memory_id(memory_id)
-    with open_vault(root, write=True) as session:
+    with open_vault(root, write=True, migrate=False) as session:
         connection = session.connection
         if (
             connection.execute("SELECT 1 FROM memories WHERE id = ?", (memory_id,)).fetchone()
@@ -774,7 +814,8 @@ def forget(root: Path, memory_id: str) -> dict[str, Any]:
         ):
             raise LifecycleError(f"No memory with id {memory_id} exists in this vault")
         with db.transaction(connection):
-            connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
+            if schema.table_exists(connection, "memory_tags"):
+                connection.execute("DELETE FROM memory_tags WHERE memory_id = ?", (memory_id,))
             connection.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         fs.durable_step("forget.committed")
         remaining = count_memories(session)

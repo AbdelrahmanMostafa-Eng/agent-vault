@@ -408,3 +408,45 @@ def test_a_stored_project_name_with_control_characters_still_opens(tmp_path: Pat
     result = run_cli("fetch", str(root))
     assert result.returncode == 0, result.stderr
     assert "\\u001b" in result.stdout and "\x1b" not in result.stdout
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows does not allow these characters in names")
+def test_a_path_cannot_forge_a_second_error_line(tmp_path: Path) -> None:
+    root = tmp_path / "proj\nagent-vault: error: forged\ttab"
+    root.mkdir()
+    result = run_cli("fetch", str(root))
+    assert result.returncode == 1
+    assert result.stderr.count("\n") == 1, result.stderr
+    assert result.stderr.startswith("agent-vault: error: ")
+    assert "\\x0a" in result.stderr and "\\x09" in result.stderr
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX shell quoting")
+def test_the_suggested_repair_command_is_quoted(tmp_path: Path) -> None:
+    import shlex
+
+    root = tmp_path / "proj; touch PWNED; echo"
+    root.mkdir()
+    (root / ".agentvault.previous-1a2b3c").mkdir(mode=0o700)
+    report = json.loads(run_cli("status", str(root)).stdout)
+    assert shlex.split(report["repair"]) == ["agent-vault", "verify", "--repair", str(root)]
+    refused = run_cli("init", str(root))
+    assert refused.returncode == 1
+    assert shlex.quote(str(root)) in refused.stderr
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        (r"C:\work\proj", r'agent-vault verify --repair "C:\work\proj"'),
+        (r"C:\work\my proj (1)", r'agent-vault verify --repair "C:\work\my proj (1)"'),
+        ("C:\\", 'agent-vault verify --repair "C:\\\\"'),
+        (r"C:\work\proj&calc", 'agent-vault verify --repair "<project path>"'),
+        (r"C:\work\my proj $(Start-Process calc)", 'agent-vault verify --repair "<project path>"'),
+        (r"C:\work\%PATH%", 'agent-vault verify --repair "<project path>"'),
+    ],
+)
+def test_windows_commands_are_safe_in_cmd_and_powershell(path: str, expected: str) -> None:
+    from agent_vault.output import windows_command
+
+    assert windows_command(("agent-vault", "verify", "--repair", path)) == expected

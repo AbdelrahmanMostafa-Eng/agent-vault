@@ -357,8 +357,9 @@ def _main(argv: list[str] | None) -> int:
         return 1
     except KeyboardInterrupt:
         emit_error(
-            "interrupted; every change is a single atomic step, so the command either "
-            "took effect completely or changed nothing (run 'agent-vault status' to see which)"
+            "interrupted; each change to the vault is atomic, so the vault is consistent, but "
+            "the command may have finished only some of its steps (for example an upgrade "
+            "or a backup); check with 'agent-vault status' and 'agent-vault fetch'"
         )
         return 130
     except OSError as exc:

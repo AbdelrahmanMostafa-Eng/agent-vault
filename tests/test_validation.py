@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -114,6 +115,29 @@ def test_symlinked_parent_owned_by_another_user_is_refused(
         validate_archive_path(alias / "backup.zip")
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows removes '..' from a path before it follows any link"
+)
+def test_dot_dot_after_a_link_does_not_skip_the_owner_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`link/../project` is resolved through `link`, so `link` is an ancestor to check."""
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "sub").mkdir(parents=True)
+    (elsewhere / "project").mkdir()
+    (tmp_path / "project").mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(elsewhere / "sub", target_is_directory=True)
+    sneaky = tmp_path / "link" / ".." / "project"
+    assert normalize_root(sneaky) == (elsewhere / "project").resolve()
+    monkeypatch.setattr(validation_module, "trusted_link", lambda path: path != link)
+    assert normalize_root(tmp_path / "project") == (tmp_path / "project").resolve()
+    with pytest.raises(ValidationError, match="owned by another user"):
+        normalize_root(sneaky)
+    with pytest.raises(ValidationError, match="archive parent"):
+        validate_archive_path(tmp_path / "link" / ".." / "backup.zip")
+
+
 def test_restore_parent_must_exist(tmp_path: Path) -> None:
     with pytest.raises(ValidationError, match="restore parent"):
         normalize_root(tmp_path / "missing" / "repository", must_exist=False)
@@ -200,3 +224,76 @@ def test_timestamps_parse_identically_on_every_python() -> None:
     for bad in ("2026-13-01T00:00:00Z", "2026-01-01T00:00:00+24:00", "2026-01-01T25:00:00Z"):
         with pytest.raises(ValidationError):
             validate_timestamp(bad)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0999-06-01T00:00:00+00:00", "0999-06-01T00:00:00.000000Z"),
+        ("0001-01-01T00:30:00+01:00", "0001-01-01T00:00:00.000000Z"),
+        ("9999-12-31T23:00:00-05:00", "9999-12-31T23:59:59.999999Z"),
+        ("2026-11-30T14:46:13+02:00", "2026-11-30T12:46:13.000000Z"),
+    ],
+)
+def test_sort_keys_have_one_width_across_the_whole_range(value: str, expected: str) -> None:
+    """Values 1.0.0 accepted must neither break the order nor make a vault unreadable."""
+    assert canonical_sort_key(value) == expected
+    assert sorted(
+        [canonical_sort_key(value), canonical_sort_key("2000-01-01T00:00:00Z")]
+    ) == sorted([expected, "2000-01-01T00:00:00.000000Z"])
+
+
+@pytest.mark.parametrize(
+    ("value", "utc"),
+    [
+        ("20260820T090000Z", "2026-08-20T09:00:00.000000Z"),
+        ("2026-08-20T09:00:00+0530", "2026-08-20T03:30:00.000000Z"),
+        ("2026-08-20T09:00:00+05", "2026-08-20T04:00:00.000000Z"),
+        ("2026-08-20T09:00:00.5Z", "2026-08-20T09:00:00.500000Z"),
+    ],
+)
+def test_new_timestamps_mean_the_same_on_every_python(value: str, utc: str) -> None:
+    """These forms are parsed here, not by fromisoformat, whose rules differ by version."""
+    assert validate_timestamp(value) == value
+    assert canonical_sort_key(value) == utc
+
+
+def test_forms_only_newer_pythons_understand_are_refused_as_new_input() -> None:
+    """A week date accepted on 3.11+ would make the vault unreadable on 3.10."""
+    with pytest.raises(ValidationError, match="ISO-8601"):
+        validate_timestamp("2026-W34-4T09:00:00Z")
+    validate_timestamp("2026-08-20T09:00:00+00:00", stored=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not check parent directories")
+def test_an_untrusted_link_behind_a_trusted_one_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`trusted -> untrusted/sub`: the path goes through `untrusted` without spelling it."""
+    real = tmp_path / "real"
+    (real / "sub" / "proj").mkdir(parents=True)
+    untrusted = tmp_path / "untrusted"
+    untrusted.symlink_to(real, target_is_directory=True)
+    trusted = tmp_path / "trusted"
+    trusted.symlink_to(Path("untrusted") / "sub", target_is_directory=True)
+    assert normalize_root(trusted / "proj") == (real / "sub" / "proj").resolve()
+    monkeypatch.setattr(validation_module, "trusted_link", lambda path: path != untrusted)
+    with pytest.raises(ValidationError, match="owned by another user"):
+        normalize_root(trusted / "proj")
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop, target_is_directory=True)
+    with pytest.raises(ValidationError):
+        normalize_root(loop / "proj")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "\u0662\u0660\u0662\u0666-\u0660\u0661-\u0660\u0661T00:00:00Z",  # Arabic-Indic
+        "2026-01-01T\uff10\uff10:00:00Z",  # full-width digits
+    ],
+)
+def test_timestamps_use_ascii_digits_only(value: str) -> None:
+    """Other scripts' digits are not ISO-8601, and other tools would not read them."""
+    with pytest.raises(ValidationError, match="ISO-8601"):
+        validate_timestamp(value)

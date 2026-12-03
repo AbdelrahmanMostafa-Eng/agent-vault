@@ -111,9 +111,10 @@ These were found by independent reviews of the new code before release.
   automatic backup left in `backups/` (it holds the key).
 - Ctrl+C while a backup archive is being written is reported as an interrupt;
   its message no longer claims that nothing changed.
-- Reading works on a read-only file system, using a read-only lock file. A vault
-  that has no lock file yet (the oldest 1.0.0 vaults) is refused there with a
-  message saying how to read it, because reading without the lock is not safe.
+- Reading works on a read-only file system for vaults in the current format,
+  using a read-only lock file. A vault without a lock file yet, or still in the
+  1.0.0 format (which SQLite cannot open read-only), is refused there with a
+  message saying to open it once where it is writable.
 - Error messages escape newlines and tabs, and suggested repair commands quote
   the path.
 - A `..` after a symlink no longer skips the check of who owns that symlink.
@@ -136,12 +137,21 @@ These were found by independent reviews of the new code before release.
   up before it is upgraded; the stale index is reported as a warning.
 - Deleting a temporary directory removes its `.gitignore` last, so an
   interruption never leaves a key or a database copy visible to Git.
-- A folder that holds another vault's database and key is refused as a backup
-  destination whatever it is called (a bind mount or network share).
+- A backup can no longer replace another vault's database or key reached
+  under another name (a bind mount or network share).
 - Two backups to the same path no longer remove each other's working
   directories: directories in use are locked, and only stale, unlocked ones
   are removed.
 - Timestamps must use ASCII digits.
+- Deleting temporary directories never follows a link, even one that appears
+  while the deletion runs, and very deep trees are refused instead of crashing
+  the command.
+- A backup whose working directory could not be removed afterwards (or whose
+  destination does not support file locks) is no longer reported as failed.
+- The backup destination check no longer refuses ordinary folders, such as one
+  holding an extracted backup; it refuses replacing a vault file instead.
+- `status`, `init` and `restore` also make 1.0.0 restore leftovers Git-ignored.
+- `--limit` and `--offset` accept ASCII digits only.
 
 ### Added
 

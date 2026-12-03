@@ -426,7 +426,7 @@ def _publish(
     # that `git add` would pick up; the next backup or writer removes it.
     # The directory is locked while in use, so a concurrent backup to the
     # same path does not mistake it for a killed one's leftovers.
-    workspace = make_locked_dir(fs.temporary_sibling(destination))
+    workspace = make_locked_dir(fs.temporary_sibling(destination), lock_required=False)
     try:
         temporary = workspace / destination.name
         _write_zip(temporary, snapshot, master, manifest, compression)
@@ -437,7 +437,7 @@ def _publish(
         fs.replace_durably(temporary, destination)
         fs.durable_step("backup.published")
     finally:
-        discard_locked_dir(workspace)
+        discard_locked_dir(workspace, best_effort=True)
 
 
 def write_archive(

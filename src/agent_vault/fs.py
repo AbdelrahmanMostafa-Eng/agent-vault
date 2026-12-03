@@ -13,6 +13,7 @@ everywhere:
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 import shutil
@@ -263,8 +264,26 @@ def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     return data
 
 
+# Deeper trees are never created by Agent-Vault; refusing them keeps a planted
+# tree from exhausting the recursion limit or the open-file limit.
+MAX_TREE_DEPTH = 64
+_DIRECTORY_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
 def remove_tree(path: Path) -> None:
-    """Delete a directory tree without following links inside it.
+    """Delete a directory tree without ever following a link.
+
+    Cleanup can run in folders other accounts can write to (a backup
+    destination such as /tmp), where an entry can be replaced by a link while
+    the tree is being deleted. On POSIX every step therefore goes through an
+    open directory descriptor: each directory is opened relative to its
+    parent with ``O_NOFOLLOW``, and its entries are deleted inside it, so a
+    swapped-in link is refused or removed, never followed.
 
     Each directory's ``.gitignore`` is deleted last, so an interruption never
     leaves a key, an archive or a database copy in a directory that Git has
@@ -273,9 +292,41 @@ def remove_tree(path: Path) -> None:
     if is_link(path) or not path.is_dir():
         path.unlink()
         return
+    if sys.platform == "win32":  # pragma: windows-only
+        _remove_tree_by_path(path, 0)
+        return
+    parent = os.open(path.parent, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))  # pragma: posix-only
+    try:  # pragma: posix-only
+        _remove_tree_at(parent, path.name, 0)
+    finally:
+        os.close(parent)
+
+
+def _remove_tree_at(parent: int, name: str, depth: int) -> None:  # pragma: posix-only
+    if depth > MAX_TREE_DEPTH:
+        raise OSError(errno.ELOOP, "directory tree too deep to remove", name)
+    directory = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        with os.scandir(directory) as entries:
+            listed = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+        for child, is_directory in sorted(listed, key=lambda item: item[0] == GITIGNORE_NAME):
+            if is_directory:
+                _remove_tree_at(directory, child, depth + 1)
+            else:
+                os.unlink(child, dir_fd=directory)
+    finally:
+        os.close(directory)
+    os.rmdir(name, dir_fd=parent)
+
+
+def _remove_tree_by_path(path: Path, depth: int) -> None:  # pragma: windows-only
+    # Windows has no descriptor-relative file operations; links (symlinks and
+    # junctions) are checked before every step and unlinked, never entered.
+    if depth > MAX_TREE_DEPTH:
+        raise OSError(errno.ELOOP, "directory tree too deep to remove", str(path))
     for entry in sorted(path.iterdir(), key=lambda entry: entry.name == GITIGNORE_NAME):
         if entry.is_dir() and not is_link(entry):
-            remove_tree(entry)
+            _remove_tree_by_path(entry, depth + 1)
         else:
             entry.unlink()
     path.rmdir()

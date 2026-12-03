@@ -63,6 +63,17 @@ the database and key together from one archive.
 Vault files must be real files inside `.agentvault`. Replace the link with the
 file it points to.
 
+### Vault on read-only storage
+
+> `This vault has no lock file and one cannot be created here (...)`
+>
+> `The Agent-Vault database cannot be opened from storage that is read-only for you. (...)`
+
+The vault is on a read-only disk or mount, and it has no lock file yet or is
+still in the Agent-Vault 1.0.0 format, which SQLite cannot open read-only.
+Open it once where it is writable (any command creates the lock file; the first
+write upgrades the format), or work on a writable copy.
+
 ## Concurrency
 
 ### Vault busy
@@ -122,9 +133,10 @@ has upgraded; upgrade every agent that uses the vault.
 
 > `Refusing to write a backup inside an Agent-Vault directory (...)`
 
-The destination is inside a `.agentvault` directory. A backup there could
-replace the key or database and would be lost with the vault. Choose a path
-outside every vault.
+The destination is inside a `.agentvault` directory, or it is named like a vault
+file (`context.db`, `context.key`, ...) in a folder that holds a vault's
+database and key under another name. A backup there could replace the key or
+database and would be lost with the vault. Choose a path outside every vault.
 
 ### Backup destination has other hard links
 

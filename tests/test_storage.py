@@ -572,3 +572,26 @@ def test_a_read_only_vault_without_a_lock_file_is_refused_clearly(
     monkeypatch.setattr(locking.os, "open", no_permission)
     with pytest.raises(RepositoryError, match="no lock file.*permission denied"):
         fetch_state(project)
+
+
+def test_a_1_0_0_vault_on_read_only_storage_gets_an_accurate_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite cannot open a write-ahead-log database read-only; that is not corruption."""
+    import agent_vault.db as db_module
+    from tests.helpers import copy_fixture
+
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    real_connect = db_module.sqlite3.connect
+
+    def unable(*args: object, **kwargs: object) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(db_module.sqlite3, "connect", unable)
+    monkeypatch.setattr(db_module.os, "access", lambda path, mode: False)
+    with pytest.raises(RepositoryError, match="read-only for you.*open it once where it is"):
+        fetch_state(root)
+    monkeypatch.setattr(db_module.os, "access", lambda path, mode: True)
+    with pytest.raises(RepositoryError, match="unavailable or corrupted"):
+        fetch_state(root)
+    monkeypatch.setattr(db_module.sqlite3, "connect", real_connect)

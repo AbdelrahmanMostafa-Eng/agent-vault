@@ -8,6 +8,7 @@ connection per call.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -39,6 +40,18 @@ def translate(exc: sqlite3.Error) -> AgentVaultError:
     if isinstance(exc, sqlite3.IntegrityError):
         return RepositoryError("The Agent-Vault database rejected an inconsistent change")
     return RepositoryError("Agent-Vault database is unavailable or corrupted")
+
+
+def _translate_at(exc: sqlite3.Error, path: Path) -> AgentVaultError:
+    """Like :func:`translate`, but explains a database that read-only storage cannot open."""
+    if "unable to open" in str(exc).lower() and not os.access(path.parent, os.W_OK):
+        return RepositoryError(
+            "The Agent-Vault database cannot be opened from storage that is read-only for "
+            "you. A vault still in the Agent-Vault 1.0.0 format (SQLite write-ahead log) "
+            "needs write access to its folder; open it once where it is writable, and the "
+            "first write upgrades it to a format that can be read from read-only storage"
+        )
+    return translate(exc)
 
 
 def _configure(connection: sqlite3.Connection, *, read_only: bool) -> None:
@@ -84,12 +97,12 @@ def connect(
             isolation_level=None,
         )
     except sqlite3.Error as exc:
-        raise translate(exc) from exc
+        raise _translate_at(exc, path) from exc
     try:
         _configure(connection, read_only=read_only)
         yield connection
     except sqlite3.Error as exc:
-        raise translate(exc) from exc
+        raise _translate_at(exc, path) from exc
     finally:
         connection.close()
 

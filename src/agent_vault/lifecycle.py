@@ -37,7 +37,7 @@ from .crypto import derive_keys, generate_key, index_token, load_key, search_tok
 from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
 from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
 from .legacy import recover_restore
-from .locking import VaultLock
+from .locking import LOCK_FILENAME, VaultLock
 from .output import shell_command
 from .validation import (
     canonical_sort_key,
@@ -65,6 +65,7 @@ from .vault import (
     display_id,
     encode_payload,
     finalize_pending_key,
+    ignore_legacy_restore_leftovers,
     insert_tags,
     install_root_temp_dir,
     legacy_restore_leftovers,
@@ -220,6 +221,10 @@ def status(root: Path) -> dict[str, Any]:
     }
     if result["interrupted_restore"]:
         result["repair"] = shell_command("agent-vault", "verify", "--repair", str(paths.root))
+        try:
+            ignore_legacy_restore_leftovers(paths.root)  # they hold a key
+        except (AgentVaultError, OSError):
+            pass
     if not paths.storage.exists() and not fs.is_link(paths.storage):
         return result
     if fs.is_link(paths.storage) or not paths.storage.is_dir():
@@ -409,6 +414,12 @@ def _refuse_vault_destination(part: str) -> LifecycleError:
     )
 
 
+_VAULT_FILE_NAMES = frozenset(
+    {DATABASE_FILENAME, KEY_FILENAME, PENDING_KEY_FILENAME, LOCK_FILENAME}
+    | {f"{DATABASE_FILENAME}{suffix}" for suffix in SIDECAR_SUFFIXES}
+)
+
+
 def _looks_like_vault(directory: Path) -> bool:
     has_key = any(
         os.path.lexists(directory / name) for name in (KEY_FILENAME, PENDING_KEY_FILENAME)
@@ -430,11 +441,11 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
         if ancestor.exists() and fs.same_file(ancestor, paths.storage):
             raise _refuse_vault_destination(ancestor.name)
     # Another project's vault can be reached under any name (a bind mount, a
-    # network share), so a folder that holds a vault's database and key is
-    # refused as well.
-    for ancestor in (resolved.parent, *resolved.parent.parents):
-        if _looks_like_vault(ancestor):
-            raise _refuse_vault_destination(ancestor.name or str(ancestor))
+    # network share): never replace a database, key or lock file in a folder
+    # that holds a vault's database and key. (Writing a new archive next to
+    # such files, for example beside an extracted backup, replaces nothing.)
+    if resolved.name in _VAULT_FILE_NAMES and _looks_like_vault(resolved.parent):
+        raise _refuse_vault_destination(resolved.parent.name or str(resolved.parent))
     if os.path.lexists(resolved):
         info = os.stat(resolved)
         if info.st_nlink > 1:
@@ -484,7 +495,8 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         _remove_stale_backup_temporaries(destination)
         checked = check_session(session, strict_index=False)
         scratch = make_locked_dir(
-            destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
+            destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}",
+            lock_required=False,
         )
         try:
             snapshot = scratch / DATABASE_FILENAME
@@ -495,7 +507,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         except (OSError, sqlite3.Error) as exc:
             raise LifecycleError("Unable to create backup archive") from exc
         finally:
-            discard_locked_dir(scratch)
+            discard_locked_dir(scratch, best_effort=True)
     result: dict[str, Any] = {
         "status": "backed-up",
         "archive": str(destination),

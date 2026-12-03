@@ -35,9 +35,11 @@ the same destination removes the temporary directories the interrupted one
 left (after ten minutes, so a backup still running is not disturbed).
 
 Refused destinations: anything inside a `.agentvault` directory, in any project,
-whatever the spelling (relative paths, `..`, symlinked routes, case variants),
-and a destination file that has other hard links. Existing archives are only
-replaced with `--force`.
+whatever the spelling (relative paths, `..`, symlinked routes, case variants);
+a vault file name (`context.db`, `context.key`, ...) in any folder that holds a
+vault's database and key, whatever the folder is called (another project's
+vault seen through a bind mount or share); and a destination file that has
+other hard links. Existing archives are only replaced with `--force`.
 
 ## Limits
 

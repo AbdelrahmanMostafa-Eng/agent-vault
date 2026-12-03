@@ -715,17 +715,25 @@ _BUILDING: dict[Path, VaultLock] = {}
 STALE_AFTER_SECONDS = 600
 
 
-def make_locked_dir(path: Path) -> Path:
+def make_locked_dir(path: Path, *, lock_required: bool = True) -> Path:
     """Create a private, Git-ignored directory whose lock this process holds.
 
     The lock is held until the directory is installed, released or discarded;
     that is how cleanup tells a killed command's leftovers from a slow one.
+    With ``lock_required=False`` (backup destinations, which may be network
+    file systems without locks) the directory is used unlocked if locking is
+    not supported; cleanup then never removes it, which is the safe side.
     """
     fs.make_private_dir(path)
     fs.ensure_self_ignoring(path)
     fs.write_new_file(path / LOCK_FILENAME, b"")
     lock = VaultLock(path, exclusive=True, timeout=0)
-    lock.acquire()
+    try:
+        lock.acquire()
+    except AgentVaultError:
+        if lock_required:
+            raise
+        return path
     _BUILDING[path] = lock
     return path
 
@@ -747,11 +755,20 @@ def _stop_building(temporary: Path) -> None:
         lock.release()
 
 
-def discard_locked_dir(temporary: Path) -> None:
-    """Release and delete a locked temporary directory."""
+def discard_locked_dir(temporary: Path, *, best_effort: bool = False) -> None:
+    """Release and delete a locked temporary directory.
+
+    ``best_effort``: the work is already done (a backup was published), so a
+    directory that cannot be removed right now is left for cleanup instead
+    of turning success into an error.
+    """
     _stop_building(temporary)
-    if temporary.exists():
-        fs.remove_tree(temporary)
+    try:
+        if temporary.exists():
+            fs.remove_tree(temporary)
+    except OSError:
+        if not best_effort:
+            raise
 
 
 discard_root_temp_dir = discard_locked_dir
@@ -769,7 +786,7 @@ def remove_if_abandoned(directory: Path) -> bool:
     if fs.is_link(directory) or not directory.is_dir() or not stale_dir(directory):
         return False
     if (directory / LOCK_FILENAME).exists():
-        lock = VaultLock(directory, exclusive=True, timeout=0)
+        lock = VaultLock(directory, exclusive=True, timeout=0, create=False)
         try:
             lock.acquire()
         except AgentVaultError:
@@ -821,6 +838,10 @@ def _rename_directory(source: Path, destination: Path) -> None:
 def refuse_legacy_leftovers(root: Path) -> None:
     leftovers = legacy_restore_leftovers(root)
     if leftovers:
+        try:
+            ignore_legacy_restore_leftovers(root)  # they hold a key
+        except (AgentVaultError, OSError):
+            pass
         names = ", ".join(path.name for path in leftovers)
         repair = shell_command("agent-vault", "verify", "--repair", str(root))
         raise RecoveryRequiredError(

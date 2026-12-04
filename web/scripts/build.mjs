@@ -84,19 +84,19 @@ const DOCS = [
     file: "memory-schema.md",
     route: "/docs/schema",
     label: "JSON schema",
-    about: "The JSON that fetch and record print: every field, its type, the order of memories, filters and paging.",
+    about: "The JSON that `fetch` and `record` print: every field, its type, the order of memories, filters and paging.",
   },
   {
     file: "backup-and-restore.md",
     route: "/docs/backup",
     label: "Backup and restore",
-    about: "What a backup archive contains, how backup verifies it before publishing, and how restore installs it.",
+    about: "What a backup archive contains, how `backup` verifies it before publishing, and how `restore` installs it.",
   },
   {
     file: "recovery.md",
     route: "/docs/recovery",
     label: "Recovery",
-    about: "What an interrupted command leaves behind, what verify --repair does, and leftovers from 1.0.0.",
+    about: "What an interrupted command leaves behind, what `verify --repair` does, and leftovers from 1.0.0.",
   },
   {
     file: "troubleshooting.md",
@@ -105,6 +105,10 @@ const DOCS = [
     about: "Each error message, what it means and what to do about it.",
   },
 ];
+
+/** A summary as plain text, for descriptions: commands are marked as `code` in the summaries. */
+/** @param {string} about */
+const plain = (about) => about.replaceAll("`", "");
 
 const SECURITY_ABOUT = "What the encryption protects, what it does not, what is readable without the key, and what to do if a vault was committed to Git.";
 const CHANGELOG_ABOUT = "Every release, with upgrade notes.";
@@ -361,8 +365,9 @@ function annotatedJson() {
       const indent = line.match(/^ */)?.[0].length ?? 0;
       const text = escapeHtml(line.slice(indent));
       const content = mapping ? `<span class="f ${mapping[1]}" data-f="${mapping[0]}">${text}</span>` : text;
-      // One block per line; the class gives the indent and a hanging indent for wrapped lines.
-      return `<span class="ln i${Math.min(indent, 10)}">${content}</span>`;
+      // One block per line. The indent stays in the text, so a copy is the
+      // real output; the class only hangs wrapped lines two characters deeper.
+      return `<span class="ln i${Math.min(indent, 10)}">${" ".repeat(indent)}${content}</span>`;
     })
     .join("");
 }
@@ -560,7 +565,7 @@ function pageList() {
     { route: "/changelog", label: "Changelog", about: CHANGELOG_ABOUT },
   ];
   return `<ul class="page-list">${entries
-    .map((entry) => `<li><a href="${entry.route}">${entry.label}</a><p>${escapeHtml(entry.about)}</p></li>`)
+    .map((entry) => `<li><a href="${entry.route}">${entry.label}</a><p>${inline(entry.about)}</p></li>`)
     .join("")}</ul>`;
 }
 
@@ -579,7 +584,7 @@ ${html}
 <p class="source muted">Source: <a href="${BLOB}/docs/${doc.file}">docs/${doc.file}</a></p>
 </article>
 </div>`;
-  return layout({ route: doc.route, title, description: doc.about, body });
+  return layout({ route: doc.route, title, description: plain(doc.about), body });
 }
 
 function docsIndex() {

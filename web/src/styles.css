@@ -648,7 +648,8 @@ td:first-child {
   color: var(--ink);
 }
 
-/* JSON lines are blocks; wrapped lines hang two characters past their indent. */
+/* JSON lines are blocks that keep their leading spaces; a wrapped line hangs
+   two characters past its indent. */
 pre.json {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -656,15 +657,14 @@ pre.json {
 
 .json .ln {
   display: block;
-  text-indent: -2ch;
 }
 
-.json .i0 { padding-left: 2ch; }
-.json .i2 { padding-left: 4ch; }
-.json .i4 { padding-left: 6ch; }
-.json .i6 { padding-left: 8ch; }
-.json .i8 { padding-left: 10ch; }
-.json .i10 { padding-left: 12ch; }
+.json .i0 { padding-left: 2ch; text-indent: -2ch; }
+.json .i2 { padding-left: 4ch; text-indent: -4ch; }
+.json .i4 { padding-left: 6ch; text-indent: -6ch; }
+.json .i6 { padding-left: 8ch; text-indent: -8ch; }
+.json .i8 { padding-left: 10ch; text-indent: -10ch; }
+.json .i10 { padding-left: 12ch; text-indent: -12ch; }
 
 .hex .gap {
   color: var(--ink-2);

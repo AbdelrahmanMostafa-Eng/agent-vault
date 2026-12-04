@@ -8,11 +8,13 @@
  * security headers, no console errors or CSP violations, no horizontal page
  * scroll, no scripts, and axe-core with the WCAG 2.0/2.1/2.2 A and AA rules.
  * Every page also has a unique title, a plain-text description of a useful
- * length, and complete link-preview metadata. Then a keyboard pass at both
- * widths: the skip link is the first stop and every focus stop, until focus
- * leaves the page, shows a visible outline.
+ * length, and complete link-preview metadata. On the home page, selecting the
+ * JSON panel gives exactly the captured CLI output, indentation included. Then a
+ * keyboard pass at both widths: the skip link is the first stop and every focus
+ * stop, until focus leaves the page, shows a visible outline.
  */
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
@@ -20,6 +22,7 @@ import { chromium } from "playwright";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
 const PAGES = ["/", "/docs", "/docs/quickstart", "/docs/cli", "/docs/schema", "/docs/backup", "/docs/recovery", "/docs/troubleshooting", "/security", "/changelog"];
+const FETCH_OUTPUT = JSON.parse(readFileSync(join(WEB, "content", "record.json"), "utf8")).fetch_output.trimEnd();
 const REQUIRED_HEADERS = ["content-security-policy", "strict-transport-security", "x-content-type-options", "referrer-policy", "permissions-policy", "x-frame-options"];
 
 let base = process.argv[2];
@@ -71,6 +74,19 @@ try {
         const scripts = await page.locator("script").count();
         if (scripts) problems.push(`${label}: ${scripts} script element(s)`);
         if (theme === "light" && width === 1440) await checkMetadata(page, path);
+        if (path === "/") {
+          const selected = await page.evaluate(() => {
+            const range = document.createRange();
+            range.selectNodeContents(/** @type {Node} */ (document.querySelector("pre.json")));
+            const selection = /** @type {Selection} */ (getSelection());
+            selection.removeAllRanges();
+            selection.addRange(range);
+            const text = selection.toString();
+            selection.removeAllRanges();
+            return text;
+          });
+          if (selected.trimEnd() !== FETCH_OUTPUT) problems.push(`${label}: the JSON panel does not copy as the captured output`);
+        }
         const results = await new AxeBuilder({ page: /** @type {any} */ (page) })
           .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
           .analyze();

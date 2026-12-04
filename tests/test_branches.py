@@ -807,13 +807,18 @@ def test_archive_writer_edges(
     archive_module.snapshot_database(database, snapshot)
     master = load(project / ".agentvault" / "context.key")
     manifest = archive_module.build_manifest(snapshot, master)
+    verify = archive_module.verify_archive
+
+    def another_backup_finishes_first(path: Path, expected: object = None) -> object:
+        checked = verify(path, manifest)
+        destination.write_bytes(b"the other backup")
+        return checked
+
     with monkeypatch.context() as context:
-        context.setattr(
-            archive_module.os.path, "lexists", lambda path: str(path) == str(destination)
-        )
+        context.setattr(archive_module, "verify_archive", another_backup_finishes_first)
         with pytest.raises(LifecycleError, match="already exists"):
             archive_module.write_archive(destination, snapshot, master, manifest, overwrite=False)
-    assert not destination.exists()
+    assert destination.read_bytes() == b"the other backup"
     assert not list(tmp_path.glob(".race.zip.*"))
 
 

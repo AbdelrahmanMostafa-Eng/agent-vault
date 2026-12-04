@@ -181,6 +181,7 @@ if sys.platform == "win32":  # pragma: windows-only
         finally:
             _local_free(descriptor)
 
+    _FILE_LIST_DIRECTORY = 0x0001
     _FILE_READ_ATTRIBUTES = 0x0080
     _FILE_SHARE_READ = 0x00000001
     _FILE_SHARE_WRITE = 0x00000002
@@ -215,9 +216,11 @@ if sys.platform == "win32":  # pragma: windows-only
         directory cannot be renamed, deleted or replaced by a junction. Returns
         the handle, or ``None`` (nothing held) when ``path`` is a link or a file.
         """
+        # Windows enforces sharing modes only for handles with data access: a
+        # handle that can only read attributes would not stop a rename.
         handle = _create_file(
             str(path),
-            _FILE_READ_ATTRIBUTES,
+            _FILE_LIST_DIRECTORY | _FILE_READ_ATTRIBUTES,
             _FILE_SHARE_READ | _FILE_SHARE_WRITE,
             None,
             _OPEN_EXISTING,

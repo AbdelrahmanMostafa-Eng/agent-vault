@@ -465,7 +465,7 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
         raise _refuse_vault_destination(resolved.parent.name or str(resolved.parent))
     if os.path.lexists(resolved):
         info = os.stat(resolved)
-        if info.st_nlink > 1:
+        if info.st_nlink - _links_in_own_workspaces(resolved) > 1:
             raise LifecycleError(
                 "Refusing to replace a backup destination that has other hard links; one of "
                 "them could be a vault file"
@@ -474,6 +474,31 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
             if vault_file.exists() and fs.same_file(resolved, vault_file):
                 raise _refuse_vault_destination(vault_file.name)
     return resolved
+
+
+def _links_in_own_workspaces(destination: Path) -> int:
+    """Count the destination's names inside this destination's own backup workspaces.
+
+    A backup killed after publishing its archive, before removing the
+    temporary name, leaves the archive with a second link in its workspace
+    (``.<name>.<hex>.tmp/<name>``). That link is the tool's own, not a vault
+    file's; any other link still counts.
+    """
+    pattern = re.compile(rf"\.{re.escape(destination.name)}\.[0-9a-f]{{16}}\.tmp")
+    count = 0
+    try:
+        entries = list(destination.parent.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        if not pattern.fullmatch(entry.name) or fs.is_link(entry) or not entry.is_dir():
+            continue
+        candidate = entry / destination.name
+        if fs.is_link(candidate) or not candidate.is_file():
+            continue
+        if fs.same_file(candidate, destination):
+            count += 1
+    return count
 
 
 def _remove_stale_backup_temporaries(destination: Path) -> None:
@@ -502,6 +527,10 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
     """Create a verified backup archive containing the database and its key."""
     paths = vault_paths(root)
     destination = check_backup_destination(archive, paths)
+    # What a killed backup to this path left holds the key: remove it first,
+    # even if this backup then refuses to replace the archive.
+    if destination.parent.is_dir():
+        _remove_stale_backup_temporaries(destination)
     if os.path.lexists(destination) and not overwrite:
         raise LifecycleError(f"Backup archive already exists: {destination}")
     try:
@@ -509,7 +538,6 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
     except OSError as exc:
         raise LifecycleError("Unable to create the backup destination directory") from exc
     with open_vault(paths, write=False) as session:
-        _remove_stale_backup_temporaries(destination)
         checked = check_session(session, strict_index=False)
         scratch = make_locked_dir(
             destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}",

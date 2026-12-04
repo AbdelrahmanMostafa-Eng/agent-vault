@@ -160,7 +160,8 @@ These were found by independent reviews of the new code before release.
 - Vault file names are refused as backup destinations in any letter case, and
   nothing is written inside another vault directory seen under another name.
 - Two backups to the same new path no longer replace each other's archive
-  without `--force`.
+  without `--force`, on file systems with hard links (elsewhere the check and
+  the move are still separate steps).
 - A backup working directory whose lock is busy is never used unlocked.
 - `restore --force` is reported as done when it is done, even if removing its
   staging copy fails afterwards; a cleanup error no longer hides why a restore

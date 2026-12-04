@@ -30,9 +30,11 @@ writes an archive inside a Git work tree where it is not ignored.
    is it renamed over the destination.
 
 A backup that `restore` would refuse is never published. If a backup is
-interrupted, no partial archive appears at the destination; the next backup to
-the same destination removes the temporary directories the interrupted one
-left (after ten minutes, so a backup still running is not disturbed). Only
+interrupted, no partial archive appears at the destination (one killed just as
+it publishes leaves a complete, verified archive); the next backup to the same
+destination removes the temporary directories the interrupted one left, even
+if it then refuses to replace the archive (after ten minutes, so a backup still
+running is not disturbed). Only
 names a backup creates are removed. On a destination that does not support file
 locks (some network file systems), a running backup cannot be told from an
 interrupted one, so these directories are left in place: they ignore
@@ -48,7 +50,10 @@ file); a vault file name (`context.db`, `context.key`, ..., in any letter case)
 in any folder that holds a database and a key, such as an extracted backup; and
 a destination file that has other hard links. Existing archives are only
 replaced with `--force`, and two backups to the same new path never replace
-each other's archive without it.
+each other's archive without it. The exception is a file system without hard
+links (FAT, exFAT, some FUSE and network file systems): there the check for an
+existing archive and the move into place are separate steps, as in 1.0.0, so
+an archive that appears between them can be replaced.
 
 ## Limits
 

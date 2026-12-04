@@ -62,7 +62,10 @@ def test_mixed_operations_from_many_processes(tmp_path: Path, start: str) -> Non
         root = copy_fixture("schema-1.1", tmp_path / "project")
         initial = {memory["id"] for memory in memories_of(run_cli("fetch", str(root)))}
     logs = [tmp_path / f"worker-{seed}.jsonl" for seed in range(6)]
-    workers = [_start(root, log, seed, "mixed") for seed, log in enumerate(logs)]
+    # Each worker runs at least 7 commands, so a slow machine (where upgrading
+    # the 1.0.0 vault can hold the lock for the whole timed run) still reaches
+    # the 40 commands checked below.
+    workers = [_start(root, log, seed, "mixed", minimum=7) for seed, log in enumerate(logs)]
     for worker in workers:
         assert worker.wait(timeout=SECONDS + 300) == 0
     entries = _entries(logs)

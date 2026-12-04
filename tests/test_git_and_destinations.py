@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -663,3 +664,37 @@ def test_a_backup_never_replaces_an_archive_that_appeared_meanwhile(
     with pytest.raises(LifecycleError, match="already exists"):
         backup(root, destination)
     assert destination.read_bytes() == b"the other backup"
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows publishes an archive with one rename")
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EACCES, errno.EIO])
+def test_backups_work_where_hard_links_fail_for_any_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A FUSE file system without link() answers ENOSYS; no link error may stop a backup.
+
+    Automatic backups are published the same way, so a 1.0.0 vault on such a
+    file system must still migrate.
+    """
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup, migrate
+    from agent_vault.storage import initialize
+
+    def no_link(*args: object, **kwargs: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    legacy = copy_fixture("schema-1.1", tmp_path / "legacy")
+    destination = tmp_path / "out" / "vault.zip"
+    monkeypatch.setattr(os, "link", no_link)
+
+    assert backup(root, destination)["status"] == "backed-up"
+    with pytest.raises(LifecycleError, match="already exists"):
+        backup(root, destination)
+    assert migrate(legacy)["status"] == "migrated"
+    monkeypatch.undo()
+    assert not list(destination.parent.glob(".vault.zip.*"))
+    restored = run_cli("restore", str(destination), "--path", str(tmp_path / "restored"))
+    assert restored.returncode == 0, restored.stderr

@@ -227,18 +227,13 @@ def replace_durably(source: Path, destination: Path) -> None:
     fsync_dir(destination.parent)
 
 
-# Errors a file system without hard links reports for os.link (FAT, exFAT,
-# some network shares).
-_NO_HARD_LINKS = {errno.EPERM, errno.EXDEV, errno.EMLINK, getattr(errno, "ENOTSUP", -1)}
-_NO_HARD_LINKS |= {getattr(errno, "EOPNOTSUPP", -1)}
-
-
 def publish_new(source: Path, destination: Path) -> None:
     """Move ``source`` to ``destination``, raising FileExistsError rather than replacing.
 
     The check and the move are one step: a file that appears at
-    ``destination`` at the last moment is kept. Where the file system has no
-    hard links the check and the move are separate steps, as in 1.0.0.
+    ``destination`` at the last moment is kept. Where hard links fail, the
+    check and the move are separate steps, as in 1.0.0, and such a file can
+    be replaced.
     """
     if sys.platform == "win32":  # pragma: windows-only
         os.rename(source, destination)  # never replaces an existing file on Windows
@@ -248,12 +243,14 @@ def publish_new(source: Path, destination: Path) -> None:
         except FileExistsError:
             raise
         except OSError as exc:
-            if exc.errno not in _NO_HARD_LINKS:
-                raise
+            # No hard links here, whatever the error says: FAT and exFAT give
+            # EPERM, FUSE file systems without link() ENOSYS, shares others.
             if os.path.lexists(destination):
                 raise FileExistsError(errno.EEXIST, "File exists", str(destination)) from exc
             os.rename(source, destination)
         else:
+            fsync_dir(destination.parent)
+            durable_step("publish.linked")
             os.unlink(source)
     fsync_dir(destination.parent)
 

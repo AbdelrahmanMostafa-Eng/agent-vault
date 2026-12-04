@@ -13,7 +13,7 @@ The design brief is in [DESIGN.md](DESIGN.md).
 
 ## Build
 
-Node 22.12 or newer:
+Node 22 (22.12 or newer; the Vercel build and CI use Node 22):
 
 ```bash
 npm ci

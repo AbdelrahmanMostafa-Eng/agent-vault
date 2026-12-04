@@ -40,8 +40,10 @@ True neutrals (no warm or cool tint) plus one signal color with one meaning.
 | signal | #B83A0B | #FF8A4C |
 
 **Signal = "readable without the key."** It marks plaintext that sits on disk next
-to the ciphertext (IDs, timestamps, the project name), and, on the security page,
-the things Agent-Vault does not protect. It is never used for links or buttons.
+to the ciphertext (IDs, timestamps, the project name, and the unencrypted header of
+each payload token). It is never used for links or buttons, and not for the "does
+not protect" lists, which use a neutral cross marker (a dash marks what is
+protected) so that color carries one meaning only.
 Links are ink with an underline. All text pairs meet WCAG 2.2 AA in both themes.
 
 ## Grid
@@ -79,7 +81,7 @@ written durably, one atomic switch, key rename). Hairlines and labels only; it u
 - **Docs**: left index (quick start, CLI reference, JSON schema, backup, recovery,
   troubleshooting); long-form pages generated from `docs/*.md`; the CLI reference
   generated from the argument parser.
-- **Security model**: threat model, then a two-column ledger of what is protected and
+- **Security model**: threat model, then two stacked tables, what is protected and
   what is not, each with the mechanism or the reason; key handling; Git exposure.
 - **Changelog**: generated from `CHANGELOG.md`; versions in the margin column.
 - **404**: a short page in the manual's voice with the index of the manual.

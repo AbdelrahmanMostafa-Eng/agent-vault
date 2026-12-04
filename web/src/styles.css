@@ -954,12 +954,15 @@ pre.json {
   background: var(--ink);
 }
 
+/* A cross, not a box: a hollow square reads as an unticked checkbox. */
 .ledger .not li::before {
-  width: 9px;
-  height: 9px;
-  top: 17.5px;
-  background: transparent;
-  border: 1px solid var(--ink);
+  content: "\00d7";
+  top: 11px;
+  width: auto;
+  height: auto;
+  background: none;
+  font-size: 17px;
+  line-height: 22.5px;
 }
 
 .ledger-note {
@@ -974,13 +977,12 @@ pre.json {
 }
 
 .not-protected td:first-child::before {
-  content: "";
+  content: "\00d7";
   position: absolute;
   left: 0;
-  top: 17px;
-  width: 9px;
-  height: 9px;
-  border: 1px solid var(--ink);
+  top: 10px;
+  font-size: 17px;
+  line-height: 23px;
 }
 
 .protected td:first-child {
@@ -1031,8 +1033,10 @@ pre.json {
   color: var(--ink-2);
 }
 
-/* The list of every page, on the docs index and the 404 page. */
-.page-list {
+/* The list of every page, on the docs index and the 404 page. Qualified with
+   .prose so it outranks the indented prose list it sits in. */
+.page-list,
+.prose .page-list {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
@@ -1338,7 +1342,7 @@ pre.json {
   }
 
   .not-protected td:first-child::before {
-    top: 8.5px;
+    top: 1.5px;
   }
 
   .protected td:first-child::before {

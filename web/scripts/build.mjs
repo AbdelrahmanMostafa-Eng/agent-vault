@@ -22,7 +22,7 @@ const REPO_URL = "https://github.com/AbdelrahmanMostafa-Eng/agent-vault";
 const BLOB = `${REPO_URL}/blob/main`;
 
 const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://agent-vault.vercel.app")).replace(/\/$/, "");
+const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://agent-vault-kappa.vercel.app")).replace(/\/$/, "");
 
 /** @returns {string} */
 function commit() {
@@ -186,28 +186,6 @@ function labelTables(html) {
   });
 }
 
-/** First paragraph of a document, as plain text, for descriptions. */
-/** @param {string} source */
-function summary(source) {
-  const paragraph = source
-    .replace(/^# .+\n/, "")
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .find((block) => block && !block.startsWith("#") && !block.startsWith("|") && !block.startsWith("```"));
-  return (paragraph || "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[`*_]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** @param {string} text @param {number} limit */
-function clip(text, limit) {
-  if (text.length <= limit) return text;
-  const cut = text.slice(0, limit - 1);
-  return `${cut.slice(0, cut.lastIndexOf(" "))}…`;
-}
-
 // --- Layout -----------------------------------------------------------------------
 
 const NAV = [
@@ -234,7 +212,7 @@ function layout(page) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(fullTitle)}</title>
 <meta name="description" content="${escapeHtml(page.description)}">
-<link rel="canonical" href="${canonical}">
+${page.route === "/404" ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${canonical}">`}
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
@@ -242,8 +220,7 @@ function layout(page) {
 <meta property="og:site_name" content="Agent-Vault">
 <meta property="og:title" content="${escapeHtml(fullTitle)}">
 <meta property="og:description" content="${escapeHtml(page.description)}">
-<meta property="og:url" content="${canonical}">
-<meta property="og:image" content="${SITE}/og.png">
+${page.route === "/404" ? "" : `<meta property="og:url" content="${canonical}">\n`}<meta property="og:image" content="${SITE}/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Agent-Vault: one memory as stored on disk and as returned by fetch.">
@@ -535,7 +512,7 @@ function pageList() {
 }
 
 /**
- * @param {{ file: string, route: string, label: string }} doc
+ * @param {{ file: string, route: string, label: string, about: string }} doc
  */
 function docPage(doc) {
   const source = readFileSync(join(CONTENT, "docs", doc.file), "utf8");
@@ -549,7 +526,7 @@ ${html}
 <p class="source muted">Source: <a href="${BLOB}/docs/${doc.file}">docs/${doc.file}</a></p>
 </article>
 </div>`;
-  return layout({ route: doc.route, title, description: clip(summary(source), 158), body });
+  return layout({ route: doc.route, title, description: doc.about, body });
 }
 
 function docsIndex() {
@@ -592,7 +569,7 @@ ${html}
 <p class="source muted">Source: <a href="${BLOB}/docs/security-model.md">docs/security-model.md</a></p>
 </article>
 </div>`;
-  return layout({ route: "/security", title, description: clip(summary(securitySource), 158), body });
+  return layout({ route: "/security", title, description: `Agent-Vault security model: ${SECURITY_ABOUT.charAt(0).toLowerCase()}${SECURITY_ABOUT.slice(1)}`, body });
 }
 
 function changelogPage() {

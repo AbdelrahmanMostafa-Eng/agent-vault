@@ -7,8 +7,10 @@
  * For every page, in light and dark themes at 360 and 1440 px: HTTP status,
  * security headers, no console errors or CSP violations, no horizontal page
  * scroll, no scripts, and axe-core with the WCAG 2.0/2.1/2.2 A and AA rules.
- * Then a keyboard pass: the skip link is the first stop and every focus stop
- * shows a visible outline.
+ * Every page also has a unique title, a plain-text description of a useful
+ * length, and complete link-preview metadata. Then a keyboard pass at both
+ * widths: the skip link is the first stop and every focus stop, until focus
+ * leaves the page, shows a visible outline.
  */
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -25,11 +27,21 @@ let server = null;
 if (!base) {
   server = spawn(process.execPath, [join(WEB, "scripts", "serve.mjs"), "dist", "4174"], { stdio: "ignore" });
   base = "http://localhost:4174";
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fetch(base);
+      break;
+    } catch (error) {
+      if (attempt > 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 /** @type {string[]} */
 const problems = [];
+/** @type {Set<string>} */
+const titles = new Set();
 const browser = await chromium.launch();
 try {
   for (const theme of /** @type {const} */ (["light", "dark"])) {
@@ -58,6 +70,7 @@ try {
         if (overflow > 0) problems.push(`${label}: horizontal page overflow ${overflow}px`);
         const scripts = await page.locator("script").count();
         if (scripts) problems.push(`${label}: ${scripts} script element(s)`);
+        if (theme === "light" && width === 1440) await checkMetadata(page, path);
         const results = await new AxeBuilder({ page: /** @type {any} */ (page) })
           .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
           .analyze();
@@ -70,37 +83,82 @@ try {
     }
   }
 
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  for (const path of PAGES) {
-    const page = await context.newPage();
-    await page.goto(base + path, { waitUntil: "networkidle" });
-    await page.keyboard.press("Tab");
-    const first = await page.evaluate(() => document.activeElement?.className);
-    if (first !== "skip") problems.push(`${path}: first Tab stop is "${first}", expected the skip link`);
-    for (let stop = 0; stop < 40; stop += 1) {
-      const outline = await page.evaluate(() => {
-        const element = document.activeElement;
-        if (!element || element === document.body) return "none";
-        const style = getComputedStyle(element);
-        return `${style.outlineStyle} ${style.outlineWidth}`;
-      });
-      if (outline === "none") break;
-      if (!outline.startsWith("solid") || outline.endsWith(" 0px")) {
-        problems.push(`${path}: focus stop ${stop} has no visible outline (${outline})`);
-        break;
-      }
+  for (const [width, theme] of /** @type {const} */ ([[1440, "light"], [360, "dark"]])) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme });
+    for (const path of PAGES) {
+      const page = await context.newPage();
+      await page.goto(base + path, { waitUntil: "networkidle" });
       await page.keyboard.press("Tab");
+      const first = await page.evaluate(() => document.activeElement?.className);
+      if (first !== "skip") problems.push(`${path} (${width}px): first Tab stop is "${first}", expected the skip link`);
+      let left = false;
+      for (let stop = 0; stop < 500; stop += 1) {
+        const outline = await page.evaluate(() => {
+          const element = document.activeElement;
+          if (!element || element === document.body) return "none";
+          const style = getComputedStyle(element);
+          return `${style.outlineStyle} ${style.outlineWidth}`;
+        });
+        if (outline === "none") {
+          left = true;
+          break;
+        }
+        if (!outline.startsWith("solid") || outline.endsWith(" 0px")) {
+          problems.push(`${path} (${width}px): focus stop ${stop} has no visible outline (${outline})`);
+          left = true;
+          break;
+        }
+        await page.keyboard.press("Tab");
+      }
+      if (!left) problems.push(`${path} (${width}px): focus never left the page after 500 Tab presses`);
+      await page.close();
     }
-    await page.close();
+    await context.close();
   }
-  await context.close();
 } finally {
   await browser.close();
   if (server) server.kill();
+}
+
+/**
+ * Title, description and link-preview metadata of one page.
+ * @param {import("playwright").Page} page @param {string} path
+ */
+async function checkMetadata(page, path) {
+  const meta = await page.evaluate(() => {
+    /** @param {string} selector @param {string} attribute */
+    const value = (selector, attribute) => document.querySelector(selector)?.getAttribute(attribute) ?? "";
+    return {
+      title: document.title,
+      description: value('meta[name="description"]', "content"),
+      canonical: value('link[rel="canonical"]', "href"),
+      robots: value('meta[name="robots"]', "content"),
+      ogTitle: value('meta[property="og:title"]', "content"),
+      ogDescription: value('meta[property="og:description"]', "content"),
+      ogUrl: value('meta[property="og:url"]', "content"),
+      ogImage: value('meta[property="og:image"]', "content"),
+      card: value('meta[name="twitter:card"]', "content"),
+    };
+  });
+  const missing = path.startsWith("/this-page");
+  if (!meta.title || titles.has(meta.title)) problems.push(`${path}: title "${meta.title}" is empty or not unique`);
+  titles.add(meta.title);
+  const { description } = meta;
+  if (description.length < 40 || description.length > 160) problems.push(`${path}: description is ${description.length} characters`);
+  if (/[<>`*_]|…$|:$/.test(description)) problems.push(`${path}: description is not finished plain text: ${description}`);
+  if (meta.ogTitle !== meta.title || meta.ogDescription !== description) problems.push(`${path}: og:title or og:description differs from the page`);
+  if (!/^https:\/\/[^/]+\/og\.png$/.test(meta.ogImage) || meta.card !== "summary_large_image") problems.push(`${path}: link-preview image metadata is incomplete`);
+  if (missing) {
+    if (meta.canonical || meta.ogUrl || meta.robots !== "noindex") problems.push(`${path}: the 404 page must be noindex, without a canonical URL`);
+  } else {
+    const expected = path === "/" ? "/" : path;
+    if (!meta.canonical.startsWith("https://") || new URL(meta.canonical).pathname !== expected) problems.push(`${path}: canonical URL ${meta.canonical}`);
+    if (meta.ogUrl !== meta.canonical) problems.push(`${path}: og:url ${meta.ogUrl} differs from canonical ${meta.canonical}`);
+  }
 }
 
 if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, console, overflow and axe WCAG 2.2 AA all clean; keyboard pass clean`);
+console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; keyboard pass clean at 360 and 1440 px`);

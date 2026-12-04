@@ -180,6 +180,7 @@ jobs:
         run: |
           python ../scripts/generate_cli_reference.py --check
           python scripts/capture_record.py --check
+          node scripts/render-images.mjs --check
           npm run sync -- --check
 
       - name: Type-check site scripts

@@ -6,6 +6,8 @@
  *
  * Gates: Performance, Accessibility, Best Practices and SEO at least 95;
  * Largest Contentful Paint under 2.0 s and Cumulative Layout Shift under 0.05.
+ * The 404 page is noindex on purpose: there the "is-crawlable" audit must fail,
+ * and SEO is scored on the other audits.
  * The Chromium that Playwright provides is used.
  */
 import { spawn } from "node:child_process";
@@ -22,7 +24,15 @@ let server = null;
 if (!base) {
   server = spawn(process.execPath, [join(WEB, "scripts", "serve.mjs"), "dist", "4175"], { stdio: "ignore" });
   base = "http://localhost:4175";
-  await new Promise((resolve) => setTimeout(resolve, 600));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fetch(base);
+      break;
+    } catch (error) {
+      if (attempt > 100) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
 }
 
 const chrome = await chromeLauncher.launch({
@@ -39,6 +49,12 @@ try {
     const scores = Object.fromEntries(
       ["performance", "accessibility", "best-practices", "seo"].map((key) => [key, Math.round((categories[key].score ?? 0) * 100)]),
     );
+    if (type === "not found") {
+      if (audits["is-crawlable"].score !== 0) failures.push(`${type}: the 404 page should be noindex`);
+      const refs = categories.seo.auditRefs.filter((ref) => ref.id !== "is-crawlable" && ref.weight > 0 && audits[ref.id].score !== null);
+      const weight = refs.reduce((sum, ref) => sum + ref.weight, 0);
+      scores.seo = Math.round((100 * refs.reduce((sum, ref) => sum + ref.weight * Number(audits[ref.id].score), 0)) / weight);
+    }
     const lcp = Number(audits["largest-contentful-paint"].numericValue);
     const cls = Number(audits["cumulative-layout-shift"].numericValue);
     rows.push(`${type.padEnd(10)} ${path.padEnd(16)} perf ${scores.performance} a11y ${scores.accessibility} bp ${scores["best-practices"]} seo ${scores.seo}  LCP ${(lcp / 1000).toFixed(2)} s  CLS ${cls.toFixed(3)}`);

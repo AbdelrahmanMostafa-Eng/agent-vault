@@ -13,8 +13,11 @@ written out.
 from __future__ import annotations
 
 import argparse
+import base64
+import datetime
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -22,11 +25,12 @@ import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
 OUTPUT = REPO / "web" / "content" / "record.json"
 PROJECT_NAME = "Checkout Service"
-MEMORY = {
+MEMORY: dict[str, Any] = {
     "content": "Use SQLite for the local memory store: one file to back up, no server to run.",
     "kind": "decision",
     "tags": ["storage", "architecture"],
@@ -65,7 +69,7 @@ def text_serial(value: str) -> int:
     return 2 * len(value.encode("utf-8")) + 13
 
 
-def capture(work: Path) -> dict[str, object]:
+def capture(work: Path) -> dict[str, Any]:
     project = work / "checkout-service"
     project.mkdir(parents=True)
     run("init", str(project), "--name", PROJECT_NAME, cwd=work)
@@ -94,17 +98,18 @@ def capture(work: Path) -> dict[str, object]:
         ).stdout
     )
     memory_id = recorded["memory"]["id"]
-    fetch_text = run("fetch", str(project), "--pretty", cwd=work)
+    fetch_text = run("fetch", ".", "--pretty", cwd=project)
     version = run("--version", cwd=work).strip()
     database = project / ".agentvault" / "context.db"
     with closing(sqlite3.connect(database)) as connection:
         row = connection.execute(
-            "SELECT id, created_at, sort_key, kind_token, payload FROM memories WHERE id = ?",
+            "SELECT id, created_at, sort_key, kind_token, payload, rowid "
+            "FROM memories WHERE id = ?",
             (memory_id,),
         ).fetchone()
         page_size = connection.execute("PRAGMA page_size").fetchone()[0]
     raw = database.read_bytes()
-    row_id, created_at, sort_key, kind_token, payload = row
+    row_id, created_at, sort_key, kind_token, payload, rowid = row
     serials = [
         text_serial(row_id),
         text_serial(created_at),
@@ -122,31 +127,65 @@ def capture(work: Path) -> dict[str, object]:
         bytes(payload),
     ]
     record = header + b"".join(values)
-    start = raw.find(record)
-    if start < 0 or raw.find(record, start + 1) >= 0:
-        raise SystemExit("could not locate exactly one copy of the record in context.db")
+    # A table b-tree leaf cell: the record's size and the row's rowid, then the record.
+    prefix = varint(len(record)) + varint(rowid)
+    cell = prefix + record
+    start = raw.find(cell)
+    if start < 0 or raw.find(cell, start + 1) >= 0:
+        raise SystemExit("could not locate exactly one copy of the row in context.db")
+    # The first 12 characters of a Fernet token are base64 for its version byte
+    # and the 64-bit time it was made; neither is encrypted.
+    token = bytes(payload)
+    token_header, sealed = token[:12], token[12:]
+    decoded = base64.urlsafe_b64decode(token_header)
+    made = datetime.datetime.fromtimestamp(
+        int.from_bytes(decoded[1:9], "big"), datetime.timezone.utc
+    )
     fields = []
     cursor = start
     names = [
-        ("header", "Record header", "Column count and the type and length of each value.", False),
+        (
+            "cell",
+            "Cell prefix",
+            f"The row's size ({len(record)} bytes) and SQLite's internal row number. "
+            "Readable without the key.",
+            True,
+        ),
+        (
+            "header",
+            "Record header",
+            "Its own length, then the type and length of each value, which gives away the "
+            "payload's size. Readable without the key.",
+            True,
+        ),
         ("id", "id", "Memory id. Plaintext.", True),
         ("created_at", "created_at", "Creation time as recorded. Plaintext.", True),
         ("sort_key", "sort_key", "The same instant in UTC, used for ordering. Plaintext.", True),
         (
             "kind_token",
             "kind_token",
-            "HMAC-SHA-256 of the kind under a derived key. Equal kinds give equal tokens.",
+            "HMAC-SHA-256 of the kind under a derived key. It hides the kind, but equal kinds "
+            "give equal tokens.",
             False,
+        ),
+        (
+            "token_header",
+            "Token header",
+            f"Start of the Fernet token: base64 of version byte 0x{decoded[0]:02x} and the time "
+            f"it was encrypted, {made:%Y-%m-%d %H:%M:%S} UTC. Readable without the key.",
+            True,
         ),
         (
             "payload",
             "payload",
-            "Fernet token: the whole memory as JSON, encrypted (AES-128-CBC) and authenticated "
-            "(HMAC-SHA-256).",
+            "Rest of the Fernet token: a random IV, the whole memory as JSON encrypted with "
+            "AES-128-CBC, and an HMAC-SHA-256 tag. Its length shows roughly how long the "
+            "memory is.",
             False,
         ),
     ]
-    for (key, label, note, plaintext), chunk in zip(names, [header, *values], strict=True):
+    chunks = [prefix, header, *values[:4], token_header, sealed]
+    for (key, label, note, plaintext), chunk in zip(names, chunks, strict=True):
         fields.append(
             {
                 "key": key,
@@ -174,7 +213,7 @@ def capture(work: Path) -> dict[str, object]:
         "database_bytes": len(raw),
         "page_size": page_size,
         "record_offset": start,
-        "record_hex": record.hex(),
+        "record_hex": cell.hex(),
         "fields": fields,
         "tag_tokens": tag_rows,
         "fetch_output": fetch_text,
@@ -183,28 +222,88 @@ def capture(work: Path) -> dict[str, object]:
     }
 
 
-def check(data: dict[str, object]) -> None:
+def check(data: dict[str, Any]) -> None:
+    """The capture agrees with itself: offsets, lengths, the id and the token time."""
     record = bytes.fromhex(str(data["record_hex"]))
     fields = data["fields"]
-    assert isinstance(fields, list) and len(fields) == 6
+    assert [field["key"] for field in fields] == [
+        "cell",
+        "header",
+        "id",
+        "created_at",
+        "sort_key",
+        "kind_token",
+        "token_header",
+        "payload",
+    ]
     assert sum(int(field["length"]) for field in fields) == len(record)
+    base = int(data["record_offset"])
+    assert int(data["database_bytes"]) % int(data["page_size"]) == 0
+    assert base + len(record) <= int(data["database_bytes"])
+    cursor = base
+    for field in fields:
+        assert int(field["offset"]) == cursor, field["key"]
+        cursor += int(field["length"])
+
+    def value(key: str) -> bytes:
+        field = next(field for field in fields if field["key"] == key)
+        offset = int(field["offset"]) - base
+        return record[offset : offset + int(field["length"])]
+
     memory = data["memory"]
-    assert isinstance(memory, dict)
-    id_field = fields[1]
-    start = int(id_field["offset"]) - int(data["record_offset"])
-    assert record[start : start + int(id_field["length"])].decode() == memory["id"]
+    assert value("id").decode() == memory["id"]
+    assert value("created_at").decode() == memory["created_at"]
+    header = base64.urlsafe_b64decode(value("token_header"))
+    made = datetime.datetime.fromtimestamp(
+        int.from_bytes(header[1:9], "big"), datetime.timezone.utc
+    )
+    note = next(field["note"] for field in fields if field["key"] == "token_header")
+    assert f"{made:%Y-%m-%d %H:%M:%S} UTC" in note
     assert memory["content"] == MEMORY["content"]
     assert MEMORY["content"].encode() not in record
     assert json.loads(str(data["fetch_output"]))["memories"][0] == memory
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true")
-    args = parser.parse_args()
-    if args.check:
-        check(json.loads(OUTPUT.read_text("utf-8")))
-        return 0
+def shape(data: dict[str, Any]) -> dict[str, Any]:
+    """Everything in a capture that does not change from run to run.
+
+    Ids, times, tokens and ciphertext are random; sizes, offsets, notes and the
+    memory's own fields are not.
+    """
+    timeless = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+    varying = {"id", "created_at", "project_id", "root_path"}
+
+    def steady(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: "*" if key in varying else steady(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [steady(item) for item in value]
+        return value
+
+    return {
+        "captured_with": data["captured_with"],
+        "command": data["command"],
+        "database_bytes": data["database_bytes"],
+        "page_size": data["page_size"],
+        "record_offset": data["record_offset"],
+        "record_bytes": len(str(data["record_hex"])) // 2,
+        "fields": [
+            {
+                **{key: field[key] for key in ("key", "label", "plaintext", "length")},
+                "note": timeless.sub("TIME", str(field["note"])),
+                "offset": int(field["offset"]) - int(data["record_offset"]),
+            }
+            for field in data["fields"]
+        ],
+        "tag_tokens": len(data["tag_tokens"]),
+        "fetch_output": steady(json.loads(str(data["fetch_output"]))),
+        "memory": steady(data["memory"]),
+        "project": steady(data["project"]),
+    }
+
+
+def capture_fresh() -> dict[str, Any]:
+    # A fixed path, so the root_path shown on the site reads cleanly.
     work = Path(tempfile.gettempdir()) / "agent-vault-capture"
     if work.exists():
         shutil.rmtree(work)
@@ -213,6 +312,27 @@ def main() -> int:
     finally:
         shutil.rmtree(work, ignore_errors=True)
     check(data)
+    return data
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    if args.check:
+        committed = json.loads(OUTPUT.read_text("utf-8"))
+        check(committed)
+        fresh = capture_fresh()
+        if shape(committed) != shape(fresh):
+            print(
+                "web/content/record.json does not match a fresh capture from this CLI; "
+                "run python web/scripts/capture_record.py",
+                file=sys.stderr,
+            )
+            return 1
+        print("record.json matches a fresh capture")
+        return 0
+    data = capture_fresh()
     OUTPUT.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", "utf-8")
     size = len(bytes.fromhex(str(data["record_hex"])))
     print(f"captured {size} bytes at offset {data['record_offset']}")

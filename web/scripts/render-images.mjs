@@ -4,12 +4,17 @@
  * and the captured record. Run after capture_record.py; the output is
  * committed in web/public.
  *
- *   node scripts/render-images.mjs
+ *   node scripts/render-images.mjs           # renders the images
+ *   node scripts/render-images.mjs --check   # fails if og.png is not from the current record
+ *
+ * og.png carries the SHA-256 of the page it was rendered from in a tEXt chunk,
+ * so the check needs no browser and does not depend on font rasterization.
  */
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { crc32 } from "node:zlib";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
 const record = JSON.parse(readFileSync(join(WEB, "content", "record.json"), "utf8"));
@@ -35,10 +40,12 @@ for (let row = 0; row < 7; row += 1) {
   });
   rows.push(`<span class="o">${offset}</span> ${cells.join(" ")}`);
 }
+/** @param {string} text @param {number} limit */
+const clip = (text, limit) => (text.length <= limit ? text : `${text.slice(0, text.lastIndexOf(" ", limit))}…`);
 const json = [
   `<i>${escape(`"id": ${JSON.stringify(record.memory.id)}`)}</i>`,
-  escape('"kind": "decision"'),
-  escape('"content": "Use SQLite for the local memory…"'),
+  escape(`"kind": ${JSON.stringify(record.memory.kind)}`),
+  escape(`"content": "${clip(record.memory.content, 32)}"`),
 ];
 
 const card = `<!doctype html><html><head><style>
@@ -58,13 +65,54 @@ i{font-style:normal;color:#b83a0b}.o{color:#8a8a8a}pre{margin:0;font:inherit;whi
 <div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>From agent-vault fetch</b><pre>${json.join("\n")}</pre></div><div class="k"><span></span>Readable without the key</div></div>
 </body></html>`;
 
+const OG = join(WEB, "public", "og.png");
+const SOURCE_KEY = "agent-vault-source";
+const sourceHash = createHash("sha256").update(card).digest("hex");
+
+/** The text of a PNG's tEXt chunk with the given keyword, if any. @param {Buffer} png @param {string} keyword */
+function pngText(png, keyword) {
+  for (let at = 8; at < png.length; ) {
+    const length = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    if (type === "tEXt") {
+      const data = png.subarray(at + 8, at + 8 + length);
+      const split = data.indexOf(0);
+      if (data.toString("latin1", 0, split) === keyword) return data.toString("latin1", split + 1);
+    }
+    at += 12 + length;
+  }
+  return null;
+}
+
+/** Insert a tEXt chunk before IEND. @param {Buffer} png @param {string} keyword @param {string} text */
+function withText(png, keyword, text) {
+  const data = Buffer.from(`${keyword}\0${text}`, "latin1");
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write("tEXt", 4, "latin1");
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+  const end = png.length - 12;
+  return Buffer.concat([png.subarray(0, end), chunk, png.subarray(end)]);
+}
+
+if (process.argv.includes("--check")) {
+  if (pngText(readFileSync(OG), SOURCE_KEY) !== sourceHash) {
+    console.error("public/og.png was not rendered from the current record and template; run node scripts/render-images.mjs");
+    process.exit(1);
+  }
+  console.log("og.png matches the current record");
+  process.exit(0);
+}
+
 const icon = (/** @type {number} */ size) => `<!doctype html><html><body style="margin:0"><img src="data:image/svg+xml;base64,${readFileSync(join(WEB, "public", "favicon.svg")).toString("base64")}" width="${size}" height="${size}" style="display:block"></body></html>`;
 
+const { chromium } = await import("playwright");
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, colorScheme: "light" });
 await page.setContent(card);
 await page.evaluate(() => document.fonts.ready);
-await page.screenshot({ path: join(WEB, "public", "og.png") });
+writeFileSync(OG, withText(await page.screenshot(), SOURCE_KEY, sourceHash));
 for (const [size, name] of [[32, "favicon-32.png"], [180, "apple-touch-icon.png"]]) {
   await page.setViewportSize({ width: Number(size), height: Number(size) });
   await page.setContent(icon(Number(size)));

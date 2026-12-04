@@ -23,7 +23,9 @@ for (const theme of THEMES) {
     for (const path of only.length ? only : PAGES) {
       const page = await context.newPage();
       page.on("console", (message) => {
-        if (message.type() === "error" || message.type() === "warning") problems.push(`${theme} ${width} ${path}: console ${message.type()}: ${message.text()}`);
+        // The missing page's own 404 response is expected, not an error.
+        const expected = path === "/missing-page" && message.text().includes("404");
+        if ((message.type() === "error" || message.type() === "warning") && !expected) problems.push(`${theme} ${width} ${path}: console ${message.type()}: ${message.text()}`);
       });
       page.on("pageerror", (error) => problems.push(`${theme} ${width} ${path}: page error ${error.message}`));
       await page.goto(base + path, { waitUntil: "networkidle" });

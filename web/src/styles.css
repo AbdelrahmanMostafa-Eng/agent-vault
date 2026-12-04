@@ -486,6 +486,81 @@ td:first-child {
   margin-top: 0;
 }
 
+/* The first screen shows a few real bytes of the record beside the headline;
+   the full record view follows below. Hidden where there is no room for both. */
+.peek {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 17.5rem;
+    gap: 40px;
+    align-items: start;
+  }
+
+  .peek {
+    display: block;
+    border-top: 1px solid var(--rule-strong);
+    padding-top: 10px;
+    margin-top: 6px;
+  }
+}
+
+.peek-title {
+  font-weight: 640;
+  font-stretch: 87.5%;
+  font-size: 15.5px;
+  margin: 0 0 12px;
+}
+
+.peek-label {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  margin: 0 0 4px;
+}
+
+.peek-code {
+  margin: 0 0 14px;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  overflow: hidden;
+  color: var(--ink-2);
+}
+
+/* JSON lines wrap with a hanging indent rather than being cut off. */
+.peek-json .ln {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.peek-code i {
+  font-style: normal;
+  color: var(--signal);
+}
+
+.peek-code .off {
+  color: var(--ink-3, var(--ink-2));
+}
+
+.peek .legend-key {
+  font-size: 13.5px;
+  margin: 0;
+}
+
+.peek-more {
+  font-size: 15.5px;
+  margin: 10px 0 0;
+}
+
 /* Record view (signature element) ------------------------------------ */
 
 .legend-key {
@@ -601,6 +676,15 @@ pre.json {
   display: none;
 }
 
+/* Eight bytes per line still need a little room at the narrowest widths. */
+@media (max-width: 400px) {
+  .record pre.hex-narrow {
+    font-size: 12px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
+
 @media (min-width: 1200px) {
   .hex-wide {
     display: block;
@@ -662,7 +746,7 @@ pre.json {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--rule-strong);
   border-top: 0;
 }
@@ -676,11 +760,11 @@ pre.json {
   color: var(--ink-2);
 }
 
-.record-legend li:nth-child(3n + 1) {
+.record-legend li:nth-child(4n + 1) {
   border-left: 0;
 }
 
-.record-legend li:nth-child(-n + 3) {
+.record-legend li:nth-child(-n + 4) {
   border-top: 0;
 }
 
@@ -801,6 +885,10 @@ pre.json {
   stroke: var(--paper);
   stroke-width: 5px;
   stroke-linejoin: round;
+}
+
+.dg-label-bg {
+  fill: var(--paper);
 }
 
 .dg-seg-text {
@@ -1200,6 +1288,12 @@ pre.json {
   .dg-narrow {
     display: block;
   }
+
+  /* One column, as wide as the drawing, so the notes read with it. */
+  .dg-notes {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 440px;
+  }
 }
 
 @media (max-width: 700px) {
@@ -1315,8 +1409,11 @@ pre.json {
     font-weight: 640;
   }
 
+  /* The visually hidden header row already names each column for screen
+     readers; the empty alternative text keeps the label from being read twice. */
   .prose td:not(:first-child)::before {
     content: attr(data-label);
+    content: attr(data-label) / "";
     display: block;
     font-size: 13px;
     font-weight: 640;

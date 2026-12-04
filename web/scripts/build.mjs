@@ -367,6 +367,54 @@ function annotatedJson() {
     .join("");
 }
 
+/**
+ * A few lines of the captured record for the first screen: where the id starts,
+ * and where the payload starts, with the matching lines of fetch output.
+ */
+function recordPeek() {
+  const bytes = Buffer.from(record.record_hex, "hex");
+  /** @type {{ key: string, plaintext: boolean, offset: number, length: number }[]} */
+  const fields = record.fields;
+  const base = record.record_offset;
+  /** @param {string} key */
+  const field = (key) => /** @type {{ key: string, plaintext: boolean, offset: number, length: number }} */ (fields.find((item) => item.key === key));
+  /** @param {number} from @param {number} count */
+  const lines = (from, count) => {
+    const out = [];
+    for (let line = 0; line < count; line += 1) {
+      const at = from + line * 8;
+      const cells = [...bytes.subarray(at - base, at - base + 8)].map((byte, index) => {
+        const position = at + index;
+        const owner = fields.find((item) => position >= item.offset && position < item.offset + item.length);
+        const hex = byte.toString(16).padStart(2, "0");
+        return owner && owner.plaintext ? `<i>${hex}</i>` : hex;
+      });
+      out.push(`<span class="off">${at.toString(16).padStart(6, "0")}</span> ${cells.join(" ")}`);
+    }
+    return out.join("\n");
+  };
+  const id = field("id");
+  const token = field("token_header");
+  /** @param {string} text */
+  const clipped = (text) => (text.length <= 30 ? text : `${text.slice(0, text.lastIndexOf(" ", 30))}…`);
+  const json = [
+    `<i>"id": ${escapeHtml(JSON.stringify(record.memory.id))}</i>`,
+    `"kind": ${escapeHtml(JSON.stringify(record.memory.kind))}`,
+    `"content": "${escapeHtml(clipped(record.memory.content))}"`,
+  ]
+    .map((line) => `<span class="ln">${line}</span>`)
+    .join("");
+  return `<aside class="peek" aria-labelledby="peek-title">
+<p class="peek-title" id="peek-title">One memory, captured from the CLI</p>
+<p class="peek-label">In <code>context.db</code></p>
+<pre class="peek-code">${lines(id.offset, 3)}\n<span class="off">     …</span>\n${lines(token.offset, 2)}</pre>
+<p class="peek-label">From <code>agent-vault fetch</code></p>
+<pre class="peek-code peek-json">${json}</pre>
+<p class="legend-key"><span class="swatch" aria-hidden="true"></span>Readable without the key</p>
+<p class="peek-more"><a href="#record-title">The whole record, field by field</a></p>
+</aside>`;
+}
+
 function recordFigure() {
   /** @type {{ key: string, label: string, note: string, plaintext: boolean, length: number }[]} */
   const fields = record.fields;
@@ -381,8 +429,8 @@ function recordFigure() {
 <div class="record">
 <section class="record-panel" aria-label="Bytes in context.db">
 <div class="record-head"><b>In <code>.agentvault/context.db</code></b><span class="muted">offset ${record.record_offset.toLocaleString("en-US")} of ${record.database_bytes.toLocaleString("en-US")} bytes</span></div>
-<pre class="hex hex-wide" tabindex="0" aria-label="Hex dump, 16 bytes per line">${hexDump(16)}</pre>
-<pre class="hex hex-narrow" tabindex="0" aria-label="Hex dump, 8 bytes per line">${hexDump(8)}</pre>
+<pre class="hex hex-wide" tabindex="0">${hexDump(16)}</pre>
+<pre class="hex hex-narrow" tabindex="0">${hexDump(8)}</pre>
 </section>
 <section class="record-panel" aria-label="Output of agent-vault fetch">
 <div class="record-head"><b><code>${escapeHtml(record.command)}</code></b><span class="muted">${escapeHtml(record.captured_with)}</span></div>
@@ -392,7 +440,7 @@ function recordFigure() {
 <ul class="record-legend">
 ${legend}
 </ul>
-<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload. Point at a field, or move to it with the Tab key, to find it in both views.</figcaption>
+<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, from SQLite's cell prefix to the end of the payload, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload; its size and the time it was encrypted do not. Point at a field, or move to it with the Tab key, to find it in both views.</figcaption>
 </figure>`;
 }
 
@@ -429,8 +477,13 @@ function homePage() {
 <section class="section masthead" aria-labelledby="intro">
 <div class="margin"><p class="title">Encrypted, local memory for AI agents</p><p>Version ${VERSION}${RELEASED ? "" : ", not yet released"}. Python 3.10 or newer on Linux, macOS and Windows. MIT license.</p></div>
 <div class="body">
+<div class="intro">
+<div class="intro-text">
 <h1 id="intro">Agent-Vault keeps an agent's project memory in an encrypted database inside the project.</h1>
 <p class="lede">Agents record decisions, facts, constraints and to-dos with <code class="nw">agent-vault record</code> and read the project's state back as one JSON document with <code class="nw">agent-vault fetch</code>. It is a command-line program that runs on your machine; there is no server or account, and it makes no network connections.</p>
+</div>
+${recordPeek()}
+</div>
 <p class="install-label">Install from the repository (it is not published on PyPI)</p>
 <pre tabindex="0"><code>pipx install "git+${REPO_URL}.git"</code></pre>
 <ul class="facts">
@@ -448,7 +501,7 @@ function homePage() {
 </section>
 
 <section class="section" aria-labelledby="paths-title">
-<div class="margin"><h2 id="paths-title">Three paths through the vault</h2><p>Every command follows one of these. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the next command finishes or discards the rest. <a href="/docs/recovery">How recovery works</a>.</p></div>
+<div class="margin"><h2 id="paths-title">Paths through the vault</h2><p>Every command follows one of the first three paths. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the fourth path, run by the next command that writes, finishes or discards the rest. <a href="/docs/recovery">How recovery works</a>.</p></div>
 <div class="body">${renderPaths()}</div>
 </section>
 
@@ -467,7 +520,7 @@ function homePage() {
 <div class="body">
 <pre tabindex="0"><code>agent-vault init . --name "Checkout Service"
 agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
-printf '%s\\n' 'Private note' | agent-vault record --stdin --sensitivity private
+printf '%s' 'Private note' | agent-vault record --stdin --sensitivity private
 agent-vault fetch . --pretty
 agent-vault verify .
 agent-vault backup ~/agent-vault-backups/checkout.zip --path .</code></pre>
@@ -552,8 +605,8 @@ function securityPage() {
   /** @param {string} id @param {string} cls @param {string} source */
   const mark = (id, cls, source) =>
     source.replace(
-      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll" tabindex="0">`),
-      `$1<div class="table-scroll ${cls}" tabindex="0">`,
+      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll" tabindex="0"`),
+      `$1<div class="table-scroll ${cls}" tabindex="0"`,
     );
   const html = mark(
     "what-agent-vault-does-not-protect",

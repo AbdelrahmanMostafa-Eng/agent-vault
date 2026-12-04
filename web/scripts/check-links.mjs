@@ -1,13 +1,17 @@
 // @ts-check
 /**
  * Check every internal link, anchor and asset reference in the built site.
+ * External links must go to the project's repository, the site's own origin
+ * (canonical and link-preview URLs) or pipx's documentation; with --external,
+ * each one is also fetched and must answer with a success or a redirect.
  *
- *   node scripts/check-links.mjs dist
+ *   node scripts/check-links.mjs dist [--external]
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const root = process.argv[2] || "dist";
+const root = process.argv.slice(2).find((argument) => !argument.startsWith("--")) || "dist";
+const fetchExternal = process.argv.includes("--external");
 
 /** @param {string} directory @returns {string[]} */
 function htmlFiles(directory) {
@@ -57,13 +61,31 @@ for (const file of htmlFiles(root)) {
     }
   }
 }
+const canonical = readFileSync(join(root, "index.html"), "utf8").match(/<link rel="canonical" href="([^"]+)"/);
+const origin = canonical ? new URL(canonical[1]).origin : null;
+if (!origin) problems.push("index.html has no canonical URL to take the site's origin from");
+/** @param {string} reference */
+const allowed = (reference) =>
+  reference === "https://github.com/AbdelrahmanMostafa-Eng/agent-vault" ||
+  reference.startsWith("https://github.com/AbdelrahmanMostafa-Eng/agent-vault/") ||
+  (origin !== null && (reference === origin || reference.startsWith(`${origin}/`))) ||
+  reference.startsWith("https://pipx.pypa.io/");
 for (const reference of external) {
-  if (!reference.startsWith("https://github.com/AbdelrahmanMostafa-Eng/agent-vault") && !reference.startsWith("https://agent-vault") && !/^https:\/\/pipx\.pypa\.io/.test(reference)) {
-    problems.push(`unexpected external link ${reference}`);
+  if (!allowed(reference)) problems.push(`unexpected external link ${reference}`);
+}
+if (fetchExternal) {
+  for (const reference of external) {
+    if (origin !== null && reference.startsWith(origin)) continue; // the site itself, checked by the smoke test
+    try {
+      const response = await fetch(reference, { method: "GET", redirect: "follow" });
+      if (!response.ok) problems.push(`external link ${reference} answered ${response.status}`);
+    } catch (error) {
+      problems.push(`external link ${reference} failed: ${error instanceof Error ? error.message : error}`);
+    }
   }
 }
 if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`checked ${checked} references in ${htmlFiles(root).length} pages; ${external.size} external links, all to the project's own repository or documented tools`);
+console.log(`checked ${checked} references in ${htmlFiles(root).length} pages; ${external.size} external links, all to the project's own repository, this site or documented tools${fetchExternal ? ", and each one answered" : ""}`);

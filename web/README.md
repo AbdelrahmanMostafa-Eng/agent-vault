@@ -40,9 +40,15 @@ npm run build
 npm run lint                       # ESLint and html-validate on dist/
 npm run test:links                 # every internal link, anchor and asset
 npm run test:e2e                   # statuses, headers, console, overflow, axe WCAG 2.2 AA, keyboard
-npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05
+npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05 (*)
+npm run test:ignore                # Vercel builds whenever web/ changed since the last deployment
 node tests/screenshots.mjs http://localhost:4173 screenshots   # 360/768/1024/1440, both themes
 ```
+
+(*) One exception: the 404 page is `noindex` on purpose, so Lighthouse's
+"is-crawlable" audit fails there and its SEO score as computed is 63. The test
+requires that audit to fail, holds the other SEO audits to the gate, and prints
+both numbers.
 
 ## Deployment
 

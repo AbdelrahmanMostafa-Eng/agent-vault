@@ -65,6 +65,23 @@ function slug(text) {
     .replace(/^(?=[^a-z])/, "s-");
 }
 
+// --- Code blocks ------------------------------------------------------------------
+
+/**
+ * Characters a code block shows on one line at the narrowest supported width
+ * (320 px). A longer block scrolls sideways there, so it is a keyboard stop
+ * with a name; a shorter one never scrolls and is not a stop. The smoke test
+ * checks both at 320 px.
+ */
+const CODE_COLUMNS = 33;
+
+/** @param {string} text plain text of the block */
+function codeBlock(text) {
+  const longest = Math.max(...text.split("\n").map((line) => line.length));
+  const scrolls = longest > CODE_COLUMNS ? ' tabindex="0" role="group" aria-label="Code"' : "";
+  return `<pre${scrolls}><code>${escapeHtml(text)}</code></pre>`;
+}
+
 // --- Routes -----------------------------------------------------------------------
 
 const DOCS = [
@@ -146,7 +163,7 @@ function markdown() {
         return `<h${depth} id="${slug(html)}">${html}</h${depth}>\n`;
       },
       code({ text }) {
-        return `<pre tabindex="0"><code>${escapeHtml(text)}</code></pre>\n`;
+        return `${codeBlock(text)}\n`;
       },
       codespan({ text }) {
         // Lines may break between words of inline code, never inside a short word
@@ -186,7 +203,7 @@ function labelTables(html) {
       let column = 0;
       return `<tr>${cells.replace(/<td([^>]*)>/g, (_cell, /** @type {string} */ attributes) => `<td${attributes} data-label="${escapeHtml(headers[column++] || "")}">`)}</tr>`;
     });
-    return `<div class="table-scroll" tabindex="0"><table class="cols-${headers.length}">${rows}</table></div>`;
+    return `<div class="table-scroll"><table class="cols-${headers.length}">${rows}</table></div>`;
   });
 }
 
@@ -392,7 +409,7 @@ function recordPeek() {
         const position = at + index;
         const owner = fields.find((item) => position >= item.offset && position < item.offset + item.length);
         const hex = byte.toString(16).padStart(2, "0");
-        return owner && owner.plaintext ? `<i>${hex}</i>` : hex;
+        return owner && owner.plaintext ? `<span class="r">${hex}</span>` : hex;
       });
       out.push(`<span class="off">${at.toString(16).padStart(6, "0")}</span> ${cells.join(" ")}`);
     }
@@ -400,20 +417,21 @@ function recordPeek() {
   };
   const id = field("id");
   const token = field("token_header");
-  /** @param {string} text */
-  const clipped = (text) => (text.length <= 30 ? text : `${text.slice(0, text.lastIndexOf(" ", 30))}…`);
-  const json = [
-    `<i>"id": ${escapeHtml(JSON.stringify(record.memory.id))}</i>`,
-    `"kind": ${escapeHtml(JSON.stringify(record.memory.kind))}`,
-    `"content": "${escapeHtml(clipped(record.memory.content))}"`,
-  ]
+  /** Three lines of the captured output, exactly as printed apart from their indent. */
+  /** @param {string} key */
+  const outputLine = (key) => {
+    const line = /** @type {string} */ (record.fetch_output).split("\n").find((text) => text.trimStart().startsWith(`"${key}": `));
+    if (!line) throw new Error(`the captured fetch output has no "${key}" line`);
+    return escapeHtml(line.trim());
+  };
+  const json = [`<span class="r">${outputLine("id")}</span>`, outputLine("kind"), outputLine("content")]
     .map((line) => `<span class="ln">${line}</span>`)
     .join("");
   return `<aside class="peek" aria-labelledby="peek-title">
 <p class="peek-title" id="peek-title">One memory, captured from the CLI</p>
 <p class="peek-label">In <code>context.db</code></p>
 <pre class="peek-code">${lines(id.offset, 3)}\n<span class="off">     …</span>\n${lines(token.offset, 2)}</pre>
-<p class="peek-label">From <code>agent-vault fetch</code></p>
+<p class="peek-label">Three of the lines <code>agent-vault fetch</code> printed</p>
 <pre class="peek-code peek-json">${json}</pre>
 <p class="legend-key"><span class="swatch" aria-hidden="true"></span>Readable without the key</p>
 <p class="peek-more"><a href="#record-title">The whole record, field by field</a></p>
@@ -434,12 +452,12 @@ function recordFigure() {
 <div class="record">
 <section class="record-panel" aria-label="Bytes in context.db">
 <div class="record-head"><b>In <code>.agentvault/context.db</code></b><span class="muted">offset ${record.record_offset.toLocaleString("en-US")} of ${record.database_bytes.toLocaleString("en-US")} bytes</span></div>
-<pre class="hex hex-wide" tabindex="0">${hexDump(16)}</pre>
-<pre class="hex hex-narrow" tabindex="0">${hexDump(8)}</pre>
+<pre class="hex hex-wide">${hexDump(16)}</pre>
+<pre class="hex hex-narrow">${hexDump(8)}</pre>
 </section>
 <section class="record-panel" aria-label="Output of agent-vault fetch">
 <div class="record-head"><b><code>${escapeHtml(record.command)}</code></b><span class="muted">${escapeHtml(record.captured_with)}</span></div>
-<pre class="json" tabindex="0">${annotatedJson()}</pre>
+<pre class="json">${annotatedJson()}</pre>
 </section>
 </div>
 <ul class="record-legend">
@@ -472,7 +490,29 @@ function inline(text) {
 
 // --- Pages ------------------------------------------------------------------------
 
-const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8");
+/**
+ * One highlight rule per field of the captured record, so every field the
+ * record view shows can be found in both views (and none can be forgotten).
+ */
+function highlightRules() {
+  const keys = [.../** @type {{ key: string }[]} */ (record.fields).map((field) => field.key), "project"];
+  /** @param {string} target */
+  const rule = (target) => keys.map((key) => `.record-figure:has([data-f="${key}"]:is(:hover, :focus)) ${target}[data-f="${key}"]`).join(",\n");
+  return `
+/* Generated by scripts/build.mjs from content/record.json. */
+${rule("")} {
+  background: var(--neutral-wash);
+  box-shadow: 0 0 0 1px var(--neutral-wash);
+}
+
+${rule(".plain")} {
+  background: var(--signal-wash);
+  box-shadow: 0 0 0 1px var(--signal-wash);
+}
+`;
+}
+
+const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8") + highlightRules();
 const STYLESHEET = `/styles.${createHash("sha256").update(STYLESHEET_SOURCE).digest("hex").slice(0, 10)}.css`;
 
 function homePage() {
@@ -490,7 +530,7 @@ function homePage() {
 ${recordPeek()}
 </div>
 <p class="install-label">Install from the repository (it is not published on PyPI)</p>
-<pre tabindex="0"><code>pipx install "git+${REPO_URL}.git"</code></pre>
+${codeBlock(`pipx install "git+${REPO_URL}.git"`)}
 <ul class="facts">
 <li><b>Stored</b><span>One SQLite file in <code class="nw">.agentvault/</code>, which also tells Git to ignore it. Every command takes a lock, so several agents can share a vault.</span></li>
 <li><b>Encrypted</b><span>Each memory is encrypted and authenticated with Fernet (AES-128-CBC, HMAC-SHA-256) under a key derived from a random 256-bit master key.</span></li>
@@ -506,7 +546,7 @@ ${recordPeek()}
 </section>
 
 <section class="section" aria-labelledby="paths-title">
-<div class="margin"><h2 id="paths-title">Paths through the vault</h2><p>Every command follows one of the first three paths. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the fourth path, run by the next command that writes, finishes or discards the rest. <a href="/docs/recovery">How recovery works</a>.</p></div>
+<div class="margin"><h2 id="paths-title">Paths through the vault</h2><p>Every command on an existing vault follows one of the first three paths. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the fourth path, run by the next command that writes, finishes or discards the rest. <code>init</code>, and <code>restore</code> into a new directory, build the vault in a temporary directory and rename it into place; <code>verify --repair</code> removes one that a killed command left. <a href="/docs/recovery">How recovery works</a>.</p></div>
 <div class="body">${renderPaths()}</div>
 </section>
 
@@ -523,12 +563,12 @@ ${recordPeek()}
 <section class="section" aria-labelledby="start-title">
 <div class="margin"><h2 id="start-title">Start</h2><p>Run in the project's root directory.</p></div>
 <div class="body">
-<pre tabindex="0"><code>agent-vault init . --name "Checkout Service"
+${codeBlock(`agent-vault init . --name "Checkout Service"
 agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
 printf '%s' 'Private note' | agent-vault record --stdin --sensitivity private
 agent-vault fetch . --pretty
 agent-vault verify .
-agent-vault backup ~/agent-vault-backups/checkout.zip --path .</code></pre>
+agent-vault backup ~/agent-vault-backups/checkout.zip --path .`)}
 <p>Next: the <a href="/docs/quickstart">quick start</a>, the <a href="/docs/cli">CLI reference</a> and the <a href="/docs/schema">JSON schema</a>. Upgrading from 1.0.0: see the <a href="/changelog">changelog</a>.</p>
 </div>
 </section>
@@ -610,8 +650,8 @@ function securityPage() {
   /** @param {string} id @param {string} cls @param {string} source */
   const mark = (id, cls, source) =>
     source.replace(
-      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll" tabindex="0"`),
-      `$1<div class="table-scroll ${cls}" tabindex="0"`,
+      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll"`),
+      `$1<div class="table-scroll ${cls}"`,
     );
   const html = mark(
     "what-agent-vault-does-not-protect",

@@ -361,6 +361,9 @@ kbd,
 pre {
   font-family: var(--mono);
   font-variant-numeric: normal;
+  /* Only 400 and 500 are shipped: inside bold text, use 500 rather than a
+     synthesized bold. */
+  font-synthesis-weight: none;
 }
 
 :not(pre) > code {
@@ -486,10 +489,14 @@ td:first-child {
   margin-top: 0;
 }
 
-/* The first screen shows a few real bytes of the record beside the headline;
-   the full record view follows below. Hidden where there is no room for both. */
+/* The first screen shows a few real bytes of the record: under the lede on
+   narrow screens, beside the headline on wide ones. The full record view
+   follows below. */
 .peek {
-  display: none;
+  max-width: 30rem;
+  border-top: 1px solid var(--rule-strong);
+  padding-top: 10px;
+  margin: 6px 0 28px;
 }
 
 @media (min-width: 1024px) {
@@ -501,10 +508,7 @@ td:first-child {
   }
 
   .peek {
-    display: block;
-    border-top: 1px solid var(--rule-strong);
-    padding-top: 10px;
-    margin-top: 6px;
+    margin-bottom: 0;
   }
 }
 
@@ -542,8 +546,7 @@ td:first-child {
   text-indent: -2ch;
 }
 
-.peek-code i {
-  font-style: normal;
+.peek-code .r {
   color: var(--signal);
 }
 
@@ -676,12 +679,21 @@ pre.json {
   display: none;
 }
 
-/* Eight bytes per line still need a little room at the narrowest widths. */
+/* Eight bytes per line still need a little room at the narrowest widths: the
+   dump never scrolls, down to 320 px. */
 @media (max-width: 400px) {
   .record pre.hex-narrow {
     font-size: 12px;
     padding-left: 10px;
     padding-right: 10px;
+  }
+}
+
+@media (max-width: 340px) {
+  .record pre.hex-narrow {
+    font-size: 11px;
+    padding-left: 6px;
+    padding-right: 6px;
   }
 }
 
@@ -717,25 +729,8 @@ pre.json {
   border-radius: 1px;
 }
 
-/* Pointing at a field, or focusing its legend entry, highlights it in both views. */
-.record-figure:has([data-f="header"]:is(:hover, :focus)) [data-f="header"],
-.record-figure:has([data-f="id"]:is(:hover, :focus)) [data-f="id"],
-.record-figure:has([data-f="created_at"]:is(:hover, :focus)) [data-f="created_at"],
-.record-figure:has([data-f="sort_key"]:is(:hover, :focus)) [data-f="sort_key"],
-.record-figure:has([data-f="kind_token"]:is(:hover, :focus)) [data-f="kind_token"],
-.record-figure:has([data-f="payload"]:is(:hover, :focus)) [data-f="payload"],
-.record-figure:has([data-f="project"]:is(:hover, :focus)) [data-f="project"] {
-  background: var(--neutral-wash);
-  box-shadow: 0 0 0 1px var(--neutral-wash);
-}
-
-.record-figure:has([data-f="id"]:is(:hover, :focus)) .plain[data-f="id"],
-.record-figure:has([data-f="created_at"]:is(:hover, :focus)) .plain[data-f="created_at"],
-.record-figure:has([data-f="sort_key"]:is(:hover, :focus)) .plain[data-f="sort_key"],
-.record-figure:has([data-f="project"]:is(:hover, :focus)) .plain[data-f="project"] {
-  background: var(--signal-wash);
-  box-shadow: 0 0 0 1px var(--signal-wash);
-}
+/* Pointing at a field, or focusing its legend entry, highlights it in both
+   views: scripts/build.mjs appends one rule per field of content/record.json. */
 
 .record-legend li:focus-visible {
   outline-offset: -3px;
@@ -1045,6 +1040,7 @@ pre.json {
 /* A cross, not a box: a hollow square reads as an unticked checkbox. */
 .ledger .not li::before {
   content: "\00d7";
+  content: "\00d7" / "";
   top: 11px;
   width: auto;
   height: auto;
@@ -1066,6 +1062,7 @@ pre.json {
 
 .not-protected td:first-child::before {
   content: "\00d7";
+  content: "\00d7" / "";
   position: absolute;
   left: 0;
   top: 10px;

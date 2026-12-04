@@ -208,7 +208,7 @@ These were found by independent reviews of the new code before release.
 
 ## [1.0.0] - 2026-09-09
 
-Agent-Vault is promoted from alpha to a production-ready local component (1.1.0 fixes serious defects found in this release since). The public JSON envelope remains compatible at version `1.0`; the internal SQLite schema is version `1.1`.
+This release promoted Agent-Vault from alpha and described it as a production-ready local component. It was not: 1.1.0 fixes serious defects found in it since, among them commands that could replace the database with an incomplete copy during or after a key rotation, and vault keys that `git add` could commit. The public JSON envelope remains compatible at version `1.0`; the internal SQLite schema is version `1.1`.
 
 ### Added
 

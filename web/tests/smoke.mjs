@@ -8,7 +8,10 @@
  * security headers, no console errors or CSP violations, no horizontal page
  * scroll, no scripts, and axe-core with the WCAG 2.0/2.1/2.2 A and AA rules.
  * Every page also has a unique title, a plain-text description of a useful
- * length, and complete link-preview metadata. On the home page, selecting the
+ * length, and complete link-preview metadata. At 320, 390, 768 and 1024 px with
+ * reduced motion: no horizontal page scroll, every scrolling element is a
+ * keyboard stop, every other keyboard stop scrolls at 320 px, and nothing
+ * moves. On the home page, selecting the
  * JSON panel gives exactly the captured CLI output, indentation included. Then a
  * keyboard pass at both widths: the skip link is the first stop and every focus
  * stop, until focus leaves the page, shows a visible outline.
@@ -74,6 +77,7 @@ try {
         const scripts = await page.locator("script").count();
         if (scripts) problems.push(`${label}: ${scripts} script element(s)`);
         if (theme === "light" && width === 1440) await checkMetadata(page, path);
+        if (theme === "light" && width === 1440) await checkDetails(page, path);
         if (path === "/") {
           const selected = await page.evaluate(() => {
             const range = document.createRange();
@@ -97,6 +101,43 @@ try {
       }
       await context.close();
     }
+  }
+
+  // More widths, with reduced motion: no page scrolls sideways, whatever
+  // scrolls can be reached with the keyboard, a keyboard stop that is only
+  // there for scrolling scrolls at the narrowest width, and nothing moves.
+  for (const width of [320, 390, 768, 1024]) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
+    const page = await context.newPage();
+    for (const path of PAGES) {
+      await page.goto(base + path, { waitUntil: "networkidle" });
+      const found = await page.evaluate((narrowest) => {
+        const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        /** @type {string[]} */
+        const unreachable = [];
+        /** @type {string[]} */
+        const idle = [];
+        /** @type {string[]} */
+        const moving = [];
+        for (const element of document.querySelectorAll("body *")) {
+          const style = getComputedStyle(element);
+          const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).split(" ")[0]}` : ""}`;
+          const scrolls = /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth;
+          if (scrolls && element.getAttribute("tabindex") !== "0") unreachable.push(name);
+          // Legend entries are stops for their highlight, not for scrolling.
+          if (narrowest && element.matches('[tabindex="0"]:not(.record-legend li)') && !scrolls) idle.push(name);
+          const durations = `${style.transitionDuration},${style.animationDuration}`.split(",");
+          if (durations.some((value) => parseFloat(value) > 0)) moving.push(name);
+        }
+        return { overflow, unreachable, idle, moving };
+      }, width === 320);
+      const label = `${path} (${width}px)`;
+      if (found.overflow > 0) problems.push(`${label}: horizontal page overflow ${found.overflow}px`);
+      if (found.unreachable.length) problems.push(`${label}: scrolls but is not a keyboard stop: ${found.unreachable.join(", ")}`);
+      if (found.idle.length) problems.push(`${label}: keyboard stop that never scrolls: ${found.idle.join(", ")}`);
+      if (found.moving.length) problems.push(`${label}: moves although reduced motion is requested: ${found.moving.join(", ")}`);
+    }
+    await context.close();
   }
 
   for (const [width, theme] of /** @type {const} */ ([[1440, "light"], [360, "dark"]])) {
@@ -134,6 +175,40 @@ try {
 } finally {
   await browser.close();
   if (server) server.kill();
+}
+
+/**
+ * Details axe does not see: every record field highlights in both views when
+ * its legend entry has focus; decorative markers are not read aloud; and the
+ * monospace face, shipped at 400 and 500 only, is never synthesized in bold.
+ * @param {import("playwright").Page} page @param {string} path
+ */
+async function checkDetails(page, path) {
+  if (path === "/") {
+    // Without the fade, the highlight is there as soon as focus moves.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const keys = await page.locator(".record-legend li[data-f]").evaluateAll((items) => items.map((item) => /** @type {string} */ (item.getAttribute("data-f"))));
+    for (const key of keys) {
+      await page.locator(`.record-legend li[data-f="${key}"]`).focus();
+      const unlit = await page.locator(`.record [data-f="${key}"]`).evaluateAll((nodes) =>
+        nodes.length === 0 ? ["no element"] : nodes.filter((node) => getComputedStyle(node).backgroundColor === "rgba(0, 0, 0, 0)").map((node) => node.className),
+      );
+      if (unlit.length) problems.push(`${path}: focusing the "${key}" legend entry does not highlight it in the record (${unlit.join(", ")})`);
+    }
+    await page.emulateMedia({ reducedMotion: null });
+  }
+  for (const selector of [".ledger", "table"]) {
+    for (const region of await page.locator(selector).all()) {
+      if ((await region.ariaSnapshot()).includes("×")) problems.push(`${path}: a decorative "×" marker is exposed to assistive technology in ${selector}`);
+    }
+  }
+  const synthesized = await page.locator("code, kbd, pre").evaluateAll((nodes) =>
+    nodes.filter((node) => {
+      const style = getComputedStyle(node);
+      return Number(style.fontWeight) > 500 && style.fontSynthesisWeight !== "none";
+    }).length,
+  );
+  if (synthesized) problems.push(`${path}: ${synthesized} monospace element(s) would be drawn in a synthesized bold`);
 }
 
 /**
@@ -177,4 +252,4 @@ if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; keyboard pass clean at 360 and 1440 px`);
+console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts and JSON copy clean; at 320/390/768/1024 px no overflow, every scroller reachable, no idle stops, no motion; keyboard pass clean at 360 and 1440 px`);

@@ -9,7 +9,7 @@
     {
       "key": "cell",
       "label": "Cell prefix",
-      "note": "The row's size (615 bytes) and SQLite's internal row number. Readable without the key.",
+      "note": "The size of the record that follows (615 bytes) and SQLite's internal row number. Readable without the key.",
       "plaintext": true,
       "offset": 32150,
       "length": 3

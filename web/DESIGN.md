@@ -58,26 +58,40 @@ margin title sits above its content.
 
 A captured record, produced by `web/scripts/capture_record.py` from the final CLI with
 synthetic data: on the left, the actual bytes of that row inside `context.db` (hex
-and ASCII, with offsets); on the right, the JSON `agent-vault fetch` printed for it.
-Fields are annotated in both panels. Plaintext fields (id, timestamps) are marked in
-the signal color; the kind token and the payload are not. Hovering or focusing a
-field highlights its counterpart in the other panel (CSS `:has()`, no script). Panels
-stack on narrow screens; the hex dump scrolls inside its own frame.
+and ASCII, with offsets), from SQLite's cell prefix to the end of the payload; on
+the right, the JSON `agent-vault fetch` printed for it. A legend lists every field
+(cell prefix, record header, id, created_at, sort key, kind token, token header,
+payload) with its size. Plaintext fields (the cell prefix and record header, the id,
+the timestamps and the token header, whose time is readable without the key) are
+marked in the signal color; the kind token and the ciphertext are not. Hovering or
+focusing a field or its legend entry highlights it in both panels (CSS `:has()`,
+no script; one rule per field, generated from the record by the build). Panels
+stack on narrow screens; eight bytes per line fit down to 320 px. The JSON keeps
+its real indentation, so a copy is the captured output.
+
+The first screen shows a peek at the same record: the hex lines of its id and of
+its token header, and three lines of the `fetch` output, exactly as printed, beside the headline on wide
+screens and under the lede on narrow ones, with a link to the full view.
+`capture_record.py --check` compares the committed capture with a fresh one, and
+the social card (`og.png`) is rendered from it and checked by a hash.
 
 ## Diagram
 
-One SVG, drawn for this site, with three lanes on the same time axis: the write path
-(validate, encrypt with the payload subkey, tokens with the index subkey, one
-transaction, COMMIT), the read path (shared lock, select by token, decrypt, check
-the sealed id, JSON), and the key switch used by rotate-key and restore (pending key
-written durably, one atomic switch, key rename). Hairlines and labels only; it uses
-`currentColor` so both themes work.
+"Paths through the vault": four plates on a shared design, one per kind of command:
+`record` (also `forget` and `migrate`), `fetch` (also `status`, `verify` and
+`backup`), the key switch (`rotate-key` and `restore --force`), and recovery, which
+the next writing command runs first. Each plate has one row per file in
+`.agentvault/`, ticks for the command's steps, bars for what each file holds between
+them, a heavy rule at the one step that makes the change take effect, and lettered
+points where a killed process stops, explained below the plate. Drawn twice from
+one model (`scripts/diagram.mjs`): a wide SVG with file names to the left, a narrow
+one with names above each row. Hairlines and labels only, in `currentColor`.
 
 ## Pages
 
-- **Home**: masthead (name, one-sentence definition, install command, three facts
-  with their limits); the record; how it works (diagram); protects / does not
-  protect, as two columns of equal weight; quick start; project status.
+- **Home**: masthead (name, one-sentence definition, the record peek, install
+  command, three facts with their limits); the record; paths through the vault
+  (diagram); protects / does not protect, as two columns of equal weight; start.
 - **Docs**: left index (quick start, CLI reference, JSON schema, backup, recovery,
   troubleshooting); long-form pages generated from `docs/*.md`; the CLI reference
   generated from the argument parser.

@@ -6,8 +6,10 @@
  *
  * Gates: Performance, Accessibility, Best Practices and SEO at least 95;
  * Largest Contentful Paint under 2.0 s and Cumulative Layout Shift under 0.05.
- * The 404 page is noindex on purpose: there the "is-crawlable" audit must fail,
- * and SEO is scored on the other audits.
+ * One documented exception: the 404 page is noindex on purpose, so its
+ * "is-crawlable" audit must fail and its SEO score as Lighthouse computes it is
+ * low (63). The gate there applies to the other SEO audits, and each run
+ * prints both numbers.
  * The Chromium that Playwright provides is used.
  */
 import { spawn } from "node:child_process";
@@ -49,15 +51,20 @@ try {
     const scores = Object.fromEntries(
       ["performance", "accessibility", "best-practices", "seo"].map((key) => [key, Math.round((categories[key].score ?? 0) * 100)]),
     );
+    let note = "";
     if (type === "not found") {
+      // The one exception to the SEO gate, reported on every run: the page is
+      // noindex on purpose, so "is-crawlable" must fail and the raw score is
+      // low. The gate applies to the other SEO audits.
       if (audits["is-crawlable"].score !== 0) failures.push(`${type}: the 404 page should be noindex`);
       const refs = categories.seo.auditRefs.filter((ref) => ref.id !== "is-crawlable" && ref.weight > 0 && audits[ref.id].score !== null);
       const weight = refs.reduce((sum, ref) => sum + ref.weight, 0);
+      note = `  (SEO ${scores.seo} as scored; noindex on purpose, so is-crawlable fails; ${refs.length} other SEO audits score ${Math.round((100 * refs.reduce((sum, ref) => sum + ref.weight * Number(audits[ref.id].score), 0)) / weight)})`;
       scores.seo = Math.round((100 * refs.reduce((sum, ref) => sum + ref.weight * Number(audits[ref.id].score), 0)) / weight);
     }
     const lcp = Number(audits["largest-contentful-paint"].numericValue);
     const cls = Number(audits["cumulative-layout-shift"].numericValue);
-    rows.push(`${type.padEnd(10)} ${path.padEnd(16)} perf ${scores.performance} a11y ${scores.accessibility} bp ${scores["best-practices"]} seo ${scores.seo}  LCP ${(lcp / 1000).toFixed(2)} s  CLS ${cls.toFixed(3)}`);
+    rows.push(`${type.padEnd(10)} ${path.padEnd(16)} perf ${scores.performance} a11y ${scores.accessibility} bp ${scores["best-practices"]} seo ${scores.seo}  LCP ${(lcp / 1000).toFixed(2)} s  CLS ${cls.toFixed(3)}${note}`);
     for (const [key, score] of Object.entries(scores)) {
       if (score < 95) {
         const failing = Object.values(audits)

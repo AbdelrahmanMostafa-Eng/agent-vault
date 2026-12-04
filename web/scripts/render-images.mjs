@@ -40,13 +40,22 @@ for (let row = 0; row < 7; row += 1) {
   });
   rows.push(`<span class="o">${offset}</span> ${cells.join(" ")}`);
 }
+// Lines of the captured output, apart from their indent; a line too long for
+// the card is cut, and the cut is marked outside the JSON.
+/** @param {string} key */
+const outputLine = (key) => {
+  const line = /** @type {string} */ (record.fetch_output).split("\n").find((text) => text.trimStart().startsWith(`"${key}": `));
+  if (!line) throw new Error(`the captured fetch output has no "${key}" line`);
+  return line.trim();
+};
 /** @param {string} text @param {number} limit */
-const clip = (text, limit) => (text.length <= limit ? text : `${text.slice(0, text.lastIndexOf(" ", limit))}…`);
-const json = [
-  `<i>${escape(`"id": ${JSON.stringify(record.memory.id)}`)}</i>`,
-  escape(`"kind": ${JSON.stringify(record.memory.kind)}`),
-  escape(`"content": "${clip(record.memory.content, 32)}"`),
-];
+const cut = (text, limit) => (text.length <= limit ? escape(text) : `${escape(text.slice(0, text.lastIndexOf(" ", limit)))} <span class="o">…</span>`);
+const json = [`<i>${escape(outputLine("id"))}</i>`, escape(outputLine("kind")), cut(outputLine("content"), 46)];
+const changelog = readFileSync(join(WEB, "content", "CHANGELOG.md"), "utf8");
+const version = record.captured_with.replace("agent-vault ", "");
+const heading = changelog.match(new RegExp(`^## \\[${version.replaceAll(".", "\\.")}\\] - (.+)$`, "m"));
+if (!heading) throw new Error(`CHANGELOG.md has no entry for ${version}`);
+const versionLabel = /unreleased/i.test(heading[1]) ? `${version}, unreleased` : version;
 
 const card = `<!doctype html><html><head><style>
 @font-face{font-family:A;src:url(${archivo}) format("woff2");font-weight:100 900;font-stretch:62% 125%}
@@ -61,8 +70,8 @@ p{font-size:30px;line-height:1.3;margin:28px 40px 0 0;max-width:15em}
 i{font-style:normal;color:#b83a0b}.o{color:#8a8a8a}pre{margin:0;font:inherit;white-space:pre}
 .k{display:flex;align-items:center;gap:10px;font-family:A;font-size:18px}.k span{width:12px;height:12px;background:#b83a0b}
 </style></head><body>
-<div class="l"><div><h1>Agent-Vault</h1><p>An encrypted, local memory store for AI agents.</p></div><div class="u">Version ${escape(record.captured_with.replace("agent-vault ", ""))} · MIT · Python CLI</div></div>
-<div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>From agent-vault fetch</b><pre>${json.join("\n")}</pre></div><div class="k"><span></span>Readable without the key</div></div>
+<div class="l"><div><h1>Agent-Vault</h1><p>An encrypted, local memory store for AI agents.</p></div><div class="u">Version ${escape(versionLabel)} · MIT · Python CLI</div></div>
+<div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>Lines agent-vault fetch printed</b><pre>${json.join("\n")}</pre></div><div class="k"><span></span>Readable without the key</div></div>
 </body></html>`;
 
 const OG = join(WEB, "public", "og.png");

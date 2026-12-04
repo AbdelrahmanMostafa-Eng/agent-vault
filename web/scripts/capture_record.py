@@ -147,7 +147,8 @@ def capture(work: Path) -> dict[str, Any]:
         (
             "cell",
             "Cell prefix",
-            f"The row's size ({len(record)} bytes) and SQLite's internal row number. "
+            f"The size of the record that follows ({len(record)} bytes) and SQLite's "
+            "internal row number. "
             "Readable without the key.",
             True,
         ),

@@ -7,6 +7,8 @@ memories with `agent-vault record` and read the whole state back as one JSON
 document with `agent-vault fetch`, so a new session can start from what earlier
 sessions learned. There is no server, account or network access.
 
+Website and documentation: <https://agent-vault-kappa.vercel.app>
+
 ```bash
 agent-vault init . --name "Checkout Service"
 agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage

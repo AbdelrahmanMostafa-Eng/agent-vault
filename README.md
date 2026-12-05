@@ -76,8 +76,10 @@ upgrade it or change its memories; the first write (or `agent-vault migrate`) up
 internal format after writing a verified backup to `.agentvault/backups/`.
 Agent-Vault 1.0.0 cannot open an upgraded vault, so upgrade every agent that
 shares it. Leftovers from interrupted 1.0.0 commands are recovered
-automatically or with `agent-vault verify --repair`. See the
-[changelog](CHANGELOG.md).
+automatically or with `agent-vault verify --repair`, except the working folder
+of an interrupted 1.0.0 backup (`agent-vault-backup-*`, beside the archive),
+which `backup` reports for you to delete. See [Recovery](docs/recovery.md) and
+the [changelog](CHANGELOG.md).
 
 1.0.0 did not stop Git from committing `.agentvault/`. Check with
 `git log --all --oneline -- .agentvault`; if anything is listed, follow

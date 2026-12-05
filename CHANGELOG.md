@@ -163,6 +163,15 @@ These were found by independent reviews of the new code before release.
   without `--force`, on file systems with hard links (elsewhere the check and
   the move are still separate steps).
 - A backup working directory whose lock is busy is never used unlocked.
+- A folder beside the archive with a backup workspace's name that you cannot
+  open (another account's, in a shared folder) no longer makes `backup` fail,
+  and a forced backup no longer refuses an archive whose temporary hard link
+  another backup removes while it checks.
+- A refused backup (for example, of a folder that is not a vault) no longer
+  creates the destination's folders first, as in 1.0.0.
+- `backup` removes the temporary archive an interrupted 1.0.0 backup left
+  beside the archive (once it is ten minutes old) and warns about the
+  `agent-vault-backup-*` working folder it left, which can hold the key.
 - `restore --force` is reported as done when it is done, even if removing its
   staging copy fails afterwards; a cleanup error no longer hides why a restore
   failed; a migration with a verified backup is not failed by a cleanup error.

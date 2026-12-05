@@ -105,7 +105,7 @@ memory fails to decrypt.
 
 ## Leftovers from Agent-Vault 1.0.0
 
-Agent-Vault 1.0.0 could leave two kinds of debris when interrupted, and could
+Agent-Vault 1.0.0 could leave three kinds of debris when interrupted, and could
 make it worse when the next command ran at the wrong moment.
 
 **`.agentvault/.rotation-*` directories** (interrupted `rotate-key`). They are
@@ -143,6 +143,15 @@ after installing the new vault and before deleting the old one). They hold an
 older database and key. Every command makes them Git-ignored, `status` lists
 them, and `verify --repair` moves them into `.agentvault/backups/`, where they
 are kept until you delete them.
+
+**Files beside a backup archive** (interrupted `backup`). 1.0.0 wrote its
+temporary archive as `.<archive name>.<32 hex digits>.tmp` and the database and
+key to an `agent-vault-backup-<8 characters>` folder, both beside the archive.
+Both can hold the key, and Git does not ignore them. The next backup to the
+same archive deletes the temporary archive once it is ten minutes old. The
+folder's name does not say which archive it was for, so it is never deleted:
+a backup into the same folder reports it as a warning. Delete it yourself when
+no 1.0.0 backup is running.
 
 1.0.0 also had a defect where `rotate-key` kept the search tokens computed with
 the old key, so `fetch --kind` and `fetch --tag` returned nothing afterwards.

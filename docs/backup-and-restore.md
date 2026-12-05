@@ -40,7 +40,8 @@ locks (some network file systems), a running backup cannot be told from an
 interrupted one, so these directories are left in place: they ignore
 themselves in Git, but they hold a copy of the key, so delete them yourself
 when no backup is running (`.<archive name>.<hex>.tmp` and
-`.<archive name>.snapshot-<hex>`).
+`.<archive name>.snapshot-<hex>`). What an interrupted 1.0.0 backup left is
+described in [Recovery](recovery.md).
 
 Refused destinations: anything inside a `.agentvault` directory, in any project,
 whatever the spelling (relative paths, `..`, symlinked routes, case variants);

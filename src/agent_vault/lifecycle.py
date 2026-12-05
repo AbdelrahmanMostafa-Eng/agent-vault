@@ -464,8 +464,7 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     if resolved.name.casefold() in _VAULT_FILE_NAMES and _looks_like_vault(resolved.parent):
         raise _refuse_vault_destination(resolved.parent.name or str(resolved.parent))
     if os.path.lexists(resolved):
-        info = os.stat(resolved)
-        if info.st_nlink - _links_in_own_workspaces(resolved) > 1:
+        if _has_other_links(resolved):
             raise LifecycleError(
                 "Refusing to replace a backup destination that has other hard links; one of "
                 "them could be a vault file"
@@ -474,6 +473,17 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
             if vault_file.exists() and fs.same_file(resolved, vault_file):
                 raise _refuse_vault_destination(vault_file.name)
     return resolved
+
+
+def _has_other_links(destination: Path) -> bool:
+    """Return whether ``destination`` has hard links besides its name and the tool's own."""
+    if os.stat(destination).st_nlink <= 1:
+        return False
+    # Count the tool's own links first and look at the file again afterwards:
+    # a backup that removes its temporary link in between lowers both numbers
+    # instead of only the second.
+    own = _links_in_own_workspaces(destination)
+    return os.stat(destination).st_nlink - own > 1
 
 
 def _links_in_own_workspaces(destination: Path) -> int:
@@ -491,13 +501,20 @@ def _links_in_own_workspaces(destination: Path) -> int:
     except OSError:
         return 0
     for entry in entries:
-        if not pattern.fullmatch(entry.name) or fs.is_link(entry) or not entry.is_dir():
+        if not pattern.fullmatch(entry.name):
             continue
-        candidate = entry / destination.name
-        if fs.is_link(candidate) or not candidate.is_file():
+        # A folder of that name that this user cannot search (another
+        # account's, in a shared folder) holds none of this backup's links.
+        try:
+            if fs.is_link(entry) or not entry.is_dir():
+                continue
+            candidate = entry / destination.name
+            if fs.is_link(candidate) or not candidate.is_file():
+                continue
+            if fs.same_file(candidate, destination):
+                count += 1
+        except OSError:
             continue
-        if fs.same_file(candidate, destination):
-            count += 1
     return count
 
 
@@ -505,22 +522,57 @@ def _remove_stale_backup_temporaries(destination: Path) -> None:
     """Delete what a killed backup to the same destination left behind.
 
     A temporary archive contains the key, so it must not linger. Only names
-    that this module creates for this destination are considered, and only
-    when they are ten minutes old and no running backup holds their lock.
+    that a backup to this destination creates are considered, and only when
+    they are ten minutes old and no running backup holds their lock: this
+    release's workspace and snapshot folders, a temporary archive file from a
+    development build (16 hex digits) and 1.0.0's temporary archive file
+    (32 hex digits; 1.0.0 took no lock, so its age alone decides).
     """
-    pattern = re.compile(
-        rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[0-9a-f]{{32}})"
-    )
+    name = re.escape(destination.name)
+    folders = re.compile(rf"\.{name}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[0-9a-f]{{32}})")
+    files = re.compile(rf"\.{name}\.(?:[0-9a-f]{{16}}|[0-9a-f]{{32}})\.tmp")
     for entry in destination.parent.iterdir():
-        if not pattern.fullmatch(entry.name) or fs.is_link(entry):
-            continue
         try:
-            if entry.is_dir():
+            if fs.is_link(entry):
+                continue
+            if folders.fullmatch(entry.name) and entry.is_dir():
                 remove_if_abandoned(entry)
-            elif time.time() - entry.lstat().st_mtime >= STALE_AFTER_SECONDS:
-                entry.unlink()  # a temporary archive file written by an earlier release
+            elif files.fullmatch(entry.name) and entry.is_file() and _is_stale(entry):
+                entry.unlink()
         except (OSError, AgentVaultError):
             continue
+
+
+def _is_stale(path: Path) -> bool:
+    return time.time() - path.lstat().st_mtime >= STALE_AFTER_SECONDS
+
+
+_LEGACY_BACKUP_FOLDER = re.compile(r"agent-vault-backup-[a-z0-9_]{8}")
+
+
+def _legacy_backup_folders(folder: Path) -> list[Path]:
+    """Find the working folders that interrupted 1.0.0 backups left in ``folder``.
+
+    1.0.0 wrote the database and key to ``agent-vault-backup-<8 characters>``
+    beside the archive. The name does not say which archive it was for, so
+    these are reported, not deleted.
+    """
+    found = []
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not _LEGACY_BACKUP_FOLDER.fullmatch(entry.name):
+            continue
+        try:
+            if fs.is_link(entry) or not entry.is_dir() or not _is_stale(entry):
+                continue
+            if any(os.path.lexists(entry / item) for item in (DATABASE_FILENAME, KEY_FILENAME)):
+                found.append(entry)
+        except OSError:
+            continue
+    return found
 
 
 def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
@@ -533,12 +585,13 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         _remove_stale_backup_temporaries(destination)
     if os.path.lexists(destination) and not overwrite:
         raise LifecycleError(f"Backup archive already exists: {destination}")
-    try:
-        destination.parent.mkdir(mode=fs.PRIVATE_DIR_MODE, parents=True, exist_ok=True)
-    except OSError as exc:
-        raise LifecycleError("Unable to create the backup destination directory") from exc
     with open_vault(paths, write=False) as session:
         checked = check_session(session, strict_index=False)
+        # Only now, as in 1.0.0: a backup that is refused creates no folders.
+        try:
+            destination.parent.mkdir(mode=fs.PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        except OSError as exc:
+            raise LifecycleError("Unable to create the backup destination directory") from exc
         scratch = make_locked_dir(
             destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}",
             lock_required=False,
@@ -565,6 +618,11 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         result["warnings"].append(
             "The archive is inside a Git work tree and is not ignored. It contains the key: do "
             "not commit it; move it outside the repository or add it to .gitignore."
+        )
+    for leftover in _legacy_backup_folders(destination.parent):
+        result["warnings"].append(
+            f"An interrupted Agent-Vault 1.0.0 backup left {leftover}, which can hold a copy "
+            "of the vault and its key. Delete it if no 1.0.0 backup is running."
         )
     return result
 

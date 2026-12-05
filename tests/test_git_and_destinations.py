@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -698,3 +699,137 @@ def test_backups_work_where_hard_links_fail_for_any_reason(
     assert not list(destination.parent.glob(".vault.zip.*"))
     restored = run_cli("restore", str(destination), "--path", str(tmp_path / "restored"))
     assert restored.returncode == 0, restored.stderr
+
+
+def _deny_inside(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make every entry inside ``folder`` unreadable, as when another account owns it."""
+
+    def guarded(function: Any) -> Any:
+        def call(path: Any, *args: Any, **kwargs: Any) -> Any:
+            inside = isinstance(path, (str, bytes, os.PathLike)) and (
+                Path(os.fsdecode(path)).parent == folder
+            )
+            if inside:
+                raise PermissionError(errno.EACCES, "Permission denied", os.fsdecode(path))
+            return function(path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "lstat", guarded(os.lstat))
+    monkeypatch.setattr(os, "stat", guarded(os.stat))
+
+
+@pytest.mark.parametrize("killed_backup", [False, True], ids=["one-link", "killed-backup-link"])
+def test_a_folder_that_cannot_be_searched_does_not_block_a_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, killed_backup: bool
+) -> None:
+    """Review 8 F1: a workspace-like folder that another account owns (in /tmp, a public folder)."""
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "out" / "x.zip"
+    assert backup(root, destination)["status"] == "backed-up"
+    if killed_backup:
+        workspace = destination.parent / ".x.zip.fedcba9876543210.tmp"
+        workspace.mkdir()
+        os.link(destination, workspace / "x.zip")
+    blocked = destination.parent / ".x.zip.0123456789abcdef.tmp"
+    blocked.mkdir()
+    _deny_inside(monkeypatch, blocked)
+
+    assert backup(root, destination, overwrite=True)["status"] == "backed-up"
+    with pytest.raises(LifecycleError, match="already exists"):
+        backup(root, destination)
+
+
+@pytest.mark.skipif(
+    IS_WINDOWS or os.geteuid() == 0, reason="needs POSIX permissions that apply to this user"
+)
+def test_a_folder_that_cannot_be_searched_does_not_block_a_backup_for_real(tmp_path: Path) -> None:
+    """Review 8 F1, with real permissions (CI runs as an ordinary user)."""
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    destination = tmp_path / "out" / "x.zip"
+    assert run_cli("backup", str(destination), "--path", str(root)).returncode == 0
+    blocked = destination.parent / ".x.zip.0123456789abcdef.tmp"
+    blocked.mkdir(mode=0o000)
+    try:
+        forced = run_cli("backup", str(destination), "--force", "--path", str(root))
+        assert forced.returncode == 0, forced.stderr
+        again = run_cli("backup", str(destination), "--path", str(root))
+        assert again.returncode == 1 and "already exists" in again.stderr, again.stderr
+    finally:
+        blocked.chmod(0o700)
+
+
+def test_a_temporary_link_removed_during_the_check_does_not_block_a_forced_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 8 F4: another backup removes its temporary link while this one counts links."""
+    from agent_vault import lifecycle
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "out" / "x.zip"
+    assert lifecycle.backup(root, destination)["status"] == "backed-up"
+    temporary = destination.parent / ".x.zip.fedcba9876543210.tmp" / "x.zip"
+    temporary.parent.mkdir()
+    os.link(destination, temporary)
+    count = lifecycle._links_in_own_workspaces
+
+    def racing(path: Path) -> int:
+        if temporary.exists():
+            temporary.unlink()  # the other backup finishes publishing just now
+        return count(path)
+
+    monkeypatch.setattr(lifecycle, "_links_in_own_workspaces", racing)
+    assert lifecycle.backup(root, destination, overwrite=True)["status"] == "backed-up"
+
+
+def test_a_refused_backup_creates_no_folders(tmp_path: Path) -> None:
+    """Review 8 F3: 1.0.0 checked the vault before creating the destination's folders."""
+    elsewhere = tmp_path / "not-a-vault"
+    elsewhere.mkdir()
+    target = tmp_path / "se" / "out" / "deep" / "x.zip"
+    result = run_cli("backup", str(target), "--path", str(elsewhere))
+    assert result.returncode == 1, result.stderr
+    assert not (tmp_path / "se").exists()
+
+
+def test_what_a_killed_1_0_0_backup_left_is_removed_or_reported(tmp_path: Path) -> None:
+    """Review 8 F2: 1.0.0 left `.x.zip.<32 hex>.tmp` and `agent-vault-backup-*` beside the archive.
+
+    Both can hold the key. The temporary archive is named after the archive,
+    so a backup to it removes it once it is ten minutes old; the folder is not,
+    so the backup only reports it.
+    """
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    destination = tmp_path / "out" / "x.zip"
+    destination.parent.mkdir()
+    stale_archive = destination.parent / f".x.zip.{'a' * 32}.tmp"
+    fresh_archive = destination.parent / f".x.zip.{'b' * 32}.tmp"
+    folder = destination.parent / "agent-vault-backup-k3x_9q2z"
+    folder.mkdir()
+    for path in (stale_archive, fresh_archive, folder / "context.db", folder / "context.key"):
+        path.write_bytes(b"left by 1.0.0")
+    hour_ago = time.time() - 3600
+    for path in (stale_archive, folder / "context.db", folder / "context.key", folder):
+        os.utime(path, (hour_ago, hour_ago))
+
+    result = run_cli("backup", str(destination), "--path", str(root))
+    assert result.returncode == 0, result.stderr
+    assert not stale_archive.exists()
+    assert fresh_archive.exists()  # a 1.0.0 backup may still be writing it
+    assert (folder / "context.key").exists()  # not named after this archive: not ours to delete
+    warnings = json.loads(result.stdout)["warnings"]
+    assert any(folder.name in warning and "key" in warning for warning in warnings), warnings
+    assert folder.name in result.stderr

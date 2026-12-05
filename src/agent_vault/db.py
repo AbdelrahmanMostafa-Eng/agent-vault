@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path, PurePath
+from urllib.parse import quote_from_bytes
 
 from . import fs
 from .errors import AgentVaultError, RepositoryError, VaultBusyError
@@ -24,17 +25,18 @@ SQLITE_TIMEOUT_SECONDS = 5.0
 def _uri(path: PurePath, mode: str) -> str:
     """The SQLite URI of a database file.
 
-    A Windows network path (``\\\\server\\share\\...``) becomes
-    ``file://server/share/...``, and SQLite refuses a URI with a host unless it
-    was built with ``SQLITE_ALLOW_URI_AUTHORITY``, which Python's Windows
-    build is not. An empty host with the server in the path
-    (``file:////server/share/...``) names the same file.
+    ``Path.as_uri()`` turns a Windows network path (``\\\\server\\share\\...``)
+    into ``file://server/share/...``, and SQLite refuses a URI with a host
+    unless it was built with ``SQLITE_ALLOW_URI_AUTHORITY``, which Python's
+    Windows build is not. Here the host is empty and the server stays in the
+    path (``file:////server/share/...``), which names the same file; drive
+    and POSIX paths come out as ``as_uri()`` writes them.
     """
     absolute = path if path.is_absolute() else Path(path).absolute()
-    uri = absolute.as_uri()
-    if not uri.startswith("file:///"):
-        uri = "file:////" + uri.removeprefix("file://")
-    return f"{uri}?mode={mode}"
+    text = absolute.as_posix()
+    if not text.startswith("/"):
+        text = f"/{text}"  # C:/... -> /C:/...
+    return f"file://{quote_from_bytes(os.fsencode(text), safe='/:')}?mode={mode}"
 
 
 def translate(exc: sqlite3.Error) -> AgentVaultError:

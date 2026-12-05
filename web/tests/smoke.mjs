@@ -28,6 +28,8 @@ const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
 const PAGES = ["/", "/docs", "/docs/quickstart", "/docs/cli", "/docs/schema", "/docs/backup", "/docs/recovery", "/docs/troubleshooting", "/security", "/changelog"];
 const FETCH_OUTPUT = JSON.parse(readFileSync(join(WEB, "content", "record.json"), "utf8")).fetch_output.trimEnd();
 const REQUIRED_HEADERS = ["content-security-policy", "strict-transport-security", "x-content-type-options", "referrer-policy", "permissions-policy", "x-frame-options"];
+// Text must arrive compressed, as Vercel serves it and as Lighthouse measures it.
+const COMPRESSED_ENCODINGS = ["br", "gzip", "zstd"];
 
 let base = process.argv[2];
 let server = null;
@@ -62,6 +64,13 @@ try {
           if (message.type() === "error" && !(path.startsWith("/this-page") && message.text().includes("404"))) errors.push(message.text());
         });
         page.on("pageerror", (error) => errors.push(error.message));
+        /** @type {string[]} */
+        const uncompressed = [];
+        page.on("response", (reply) => {
+          const { pathname } = new URL(reply.url());
+          const text = reply.request().resourceType() === "document" || /\.(css|svg|xml|txt)$/.test(pathname);
+          if (text && reply.status() !== 308 && !COMPRESSED_ENCODINGS.includes(reply.headers()["content-encoding"] || "")) uncompressed.push(pathname);
+        });
         const response = await page.goto(base + path, { waitUntil: "networkidle" });
         const label = `${path} (${theme}, ${width}px)`;
         if (!response) {
@@ -73,6 +82,7 @@ try {
         const headers = response.headers();
         for (const header of REQUIRED_HEADERS) if (!headers[header]) problems.push(`${label}: missing header ${header}`);
         if (errors.length) problems.push(`${label}: console errors ${errors.join(" | ")}`);
+        if (uncompressed.length) problems.push(`${label}: sent uncompressed: ${[...new Set(uncompressed)].join(", ")}`);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         if (overflow > 0) problems.push(`${label}: horizontal page overflow ${overflow}px`);
         const scripts = await page.locator("script").count();
@@ -372,4 +382,4 @@ if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts, code and JSON copy, inline code and readable-byte marks clean; no motion with reduced motion; record bytes on the first screen at 360x740, 375x667 and 390x844; at every width from 320 to 1920 px, with web and fallback fonts, no overflow, no idle or unreachable stops, 5% spare room in code that cannot wrap and diagram text of 10.5 px or more; keyboard pass clean at 360 and 1440 px`);
+console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, compression, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts, code and JSON copy, inline code and readable-byte marks clean; no motion with reduced motion; record bytes on the first screen at 360x740, 375x667 and 390x844; at every width from 320 to 1920 px, with web and fallback fonts, no overflow, no idle or unreachable stops, 5% spare room in code that cannot wrap and diagram text of 10.5 px or more; keyboard pass clean at 360 and 1440 px`);

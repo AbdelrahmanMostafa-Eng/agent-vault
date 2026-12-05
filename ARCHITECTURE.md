@@ -143,7 +143,9 @@ payload is decrypted and checked first; a verified backup is written to
 tables and records `key_id` and `schema_version = 2.0`. The journal mode is
 switched from WAL to the rollback journal before that transaction. Readers
 never migrate; they read 1.x vaults with the 1.x scheme and filter by
-decrypting.
+decrypting. A 1.0.0 command switches any database it opens to WAL before it
+reads the version and refuses a 2.0 vault, so recovery (exclusive lock) also
+switches a 2.0 database found in WAL mode back to the rollback journal.
 
 **1.0.0 leftovers** (`legacy`). For `.rotation-*` directories, every database
 and key in the live vault and the leftover are paired and probed on scratch

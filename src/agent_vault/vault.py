@@ -433,6 +433,7 @@ def recover(paths: VaultPaths) -> None:
         recover_rotation(paths)
     _remove_orphans(paths)
     finalize_pending_key(paths)
+    _keep_rollback_journal(paths)
 
 
 def protect_storage(paths: VaultPaths, *, include_key: bool = False) -> bool:
@@ -463,6 +464,21 @@ def _protect_best_effort(paths: VaultPaths) -> None:
         ignore_legacy_restore_leftovers(paths.root)
     except (AgentVaultError, OSError):
         pass  # A read-only file system must not stop a read; status reports it.
+
+
+def _keep_rollback_journal(paths: VaultPaths) -> None:
+    """Undo the write-ahead log that an Agent-Vault 1.0.0 client switched on (exclusive lock held).
+
+    Every 1.0.0 command switches the database to WAL mode before it reads the
+    schema version and refuses a 2.0 vault. A WAL database cannot be read
+    from read-only storage, so a writer switches a 2.0 database back. A 1.x
+    database keeps WAL mode until it is migrated, which switches it.
+    """
+    if not paths.db.is_file():
+        return
+    with db.connect(paths.db) as connection:
+        if schema.read_version(connection) == schema.CURRENT_VERSION:
+            db.set_rollback_journal(connection)
 
 
 @contextmanager

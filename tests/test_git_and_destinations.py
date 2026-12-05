@@ -833,3 +833,88 @@ def test_what_a_killed_1_0_0_backup_left_is_removed_or_reported(tmp_path: Path) 
     warnings = json.loads(result.stdout)["warnings"]
     assert any(folder.name in warning and "key" in warning for warning in warnings), warnings
     assert folder.name in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name", [".agentvault.zip", ".agentvault.bak/vault.zip", ".AgentVault.old/x.zip"]
+)
+def test_a_backup_may_be_named_like_the_vault_folder(tmp_path: Path, name: str) -> None:
+    """Review 9 G4: only `.agentvault` and its leftover folders are vault places.
+
+    1.0.0 accepted `.agentvault.zip`; 1.1 refused every name that started
+    with `.agentvault.`, including the archive's own name.
+    """
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "out" / name
+    assert backup(root, destination)["status"] == "backed-up"
+    assert run_cli("restore", str(destination), "--path", str(tmp_path / "back")).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        ".agentvault",
+        ".AGENTVAULT",
+        ".agentvault.tmp-1a2b",
+        ".AgentVault.Previous-1a2b",
+        ".agentvault.restore-x",
+    ],
+)
+def test_a_backup_is_still_refused_inside_the_vault_and_its_leftovers(
+    tmp_path: Path, folder: str
+) -> None:
+    """The folders that hold a vault's key: its own and the ones a killed command leaves."""
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    with pytest.raises(LifecycleError, match="inside an Agent-Vault directory"):
+        backup(root, tmp_path / "out" / folder / "x.zip")
+    assert not (tmp_path / "out").exists()
+
+
+def test_leftovers_in_another_letter_case_are_found_where_names_ignore_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 9 G3: on Windows and macOS `Vault.zip` and `vault.zip` name the same file.
+
+    A backup killed while writing `Vault.zip` leaves `.Vault.zip.<hex>.tmp`,
+    which holds the key; a later backup typed as `vault.zip` must remove it.
+    One killed after linking leaves a second name for the archive in such a
+    folder; a forced backup must not take it for a vault file's link. (Run
+    here with the case-insensitive matching those systems get; inside the
+    folder, the link has the spelling a case-insensitive lookup finds.)
+    """
+    from agent_vault import lifecycle
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    monkeypatch.setattr(lifecycle, "NAMES_IGNORE_CASE", True, raising=False)
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    out = tmp_path / "out"
+    out.mkdir()
+    destination = out / "vault.zip"
+
+    killed_writing = out / ".Vault.zip.0123456789abcdef.tmp"
+    killed_writing.mkdir()
+    (killed_writing / "Vault.zip").write_bytes(b"a partial archive with the key")
+    hour_ago = time.time() - 3600
+    for path in (killed_writing / "Vault.zip", killed_writing):
+        os.utime(path, (hour_ago, hour_ago))
+    assert backup(root, destination)["status"] == "backed-up"
+    assert not killed_writing.exists()
+
+    killed_linking = out / ".VAULT.ZIP.fedcba9876543210.tmp"
+    killed_linking.mkdir()
+    os.link(destination, killed_linking / "vault.zip")
+    assert backup(root, destination, overwrite=True)["status"] == "backed-up"

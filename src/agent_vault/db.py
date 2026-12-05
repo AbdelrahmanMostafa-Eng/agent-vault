@@ -12,7 +12,7 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from . import fs
 from .errors import AgentVaultError, RepositoryError, VaultBusyError
@@ -21,8 +21,20 @@ from .fs import IS_DARWIN, reject_link
 SQLITE_TIMEOUT_SECONDS = 5.0
 
 
-def _uri(path: Path, mode: str) -> str:
-    return f"{path.absolute().as_uri()}?mode={mode}"
+def _uri(path: PurePath, mode: str) -> str:
+    """The SQLite URI of a database file.
+
+    A Windows network path (``\\\\server\\share\\...``) becomes
+    ``file://server/share/...``, and SQLite refuses a URI with a host unless it
+    was built with ``SQLITE_ALLOW_URI_AUTHORITY``, which Python's Windows
+    build is not. An empty host with the server in the path
+    (``file:////server/share/...``) names the same file.
+    """
+    absolute = path if path.is_absolute() else Path(path).absolute()
+    uri = absolute.as_uri()
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return f"{uri}?mode={mode}"
 
 
 def translate(exc: sqlite3.Error) -> AgentVaultError:
@@ -47,9 +59,10 @@ def _translate_at(exc: sqlite3.Error, path: Path) -> AgentVaultError:
     if "unable to open" in str(exc).lower() and not os.access(path.parent, os.W_OK):
         return RepositoryError(
             "The Agent-Vault database cannot be opened from storage that is read-only for "
-            "you. A vault still in the Agent-Vault 1.0.0 format (SQLite write-ahead log) "
-            "needs write access to its folder; open it once where it is writable, and the "
-            "first write upgrades it to a format that can be read from read-only storage"
+            "you. A vault in the Agent-Vault 1.0.0 format, or one an Agent-Vault 1.0.0 "
+            "client has opened, uses SQLite's write-ahead log and needs write access to its "
+            "folder; open it once where it is writable, and the first write switches it to "
+            "a format that can be read from read-only storage"
         )
     return translate(exc)
 

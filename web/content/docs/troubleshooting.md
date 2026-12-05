@@ -69,11 +69,13 @@ file it points to.
 >
 > `The Agent-Vault database cannot be opened from storage that is read-only for you. (...)`
 
-The vault is on a read-only disk or mount, and it has no lock file yet, or it
-is still in the Agent-Vault 1.0.0 format and SQLite cannot open it read-only
-(some 1.0.0-format vaults can be read there, others cannot).
-Open it once where it is writable (any command creates the lock file; the first
-write upgrades the format), or work on a writable copy.
+The vault is on a read-only disk or mount, and it has no lock file yet, or
+SQLite cannot open it read-only because it uses SQLite's write-ahead log: it is
+still in the Agent-Vault 1.0.0 format, or an Agent-Vault 1.0.0 command opened
+it (1.0.0 switches every vault it opens to that mode, even one it then refuses).
+Some such vaults can be read there, others cannot. Open it once where it is
+writable (any command creates the lock file; the first write upgrades the format
+and switches the journal back), or work on a writable copy.
 
 ## Concurrency
 
@@ -126,7 +128,8 @@ copy of `.agentvault`, and restore from a verified backup.
 
 The vault was written by a newer Agent-Vault. Agent-Vault 1.0.0 reports
 `Database schema version 2.0 is newer than this release` for a vault that 1.1
-has upgraded; upgrade every agent that uses the vault.
+has upgraded (its `verify` reports `Unsupported database schema version: 2.0`);
+upgrade every agent that uses the vault.
 
 ## Backup and restore
 
@@ -134,7 +137,9 @@ has upgraded; upgrade every agent that uses the vault.
 
 > `Refusing to write a backup inside an Agent-Vault directory (...)`
 
-The destination is inside a `.agentvault` directory, inside another vault
+The destination is inside a `.agentvault` directory (or one an interrupted
+command left beside it: `.agentvault.tmp-*`, `.agentvault.previous-*`,
+`.agentvault.restore-*`), inside another vault
 directory seen under another name (a bind mount or share), or it is named like
 a vault file (`context.db`, `context.key`, ..., in any letter case) in a folder
 that holds a database and a key. A backup there could replace the key or

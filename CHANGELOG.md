@@ -16,8 +16,11 @@ moves to `2.0`; see "Upgrading" below.
   internal schema 2.0 in one transaction, after writing a verified backup to
   `.agentvault/backups/pre-migration-<1.0 or 1.1>-<time>.zip`.
 - Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
-  2.0 is newer than this release"). Upgrade every agent that shares a vault,
-  and stop 1.0.0 agents before upgrading: 1.0.0 readers do not take the lock.
+  2.0 is newer than this release"; its `verify` says "Unsupported database
+  schema version: 2.0"). Upgrade every agent that shares a vault, and stop
+  1.0.0 agents before upgrading: 1.0.0 readers do not take the lock. A 1.0.0
+  command that refuses an upgraded vault still switches its database to
+  SQLite's write-ahead log; the next 1.1 write switches it back.
 - If 1.0.0 was ever used in a Git repository, check whether the vault was
   committed (`git log --all --oneline -- .agentvault`). If it was, the key and
   the memories in those commits are readable by anyone with the history;
@@ -178,6 +181,20 @@ These were found by independent reviews of the new code before release.
   Leftovers are inside the vault directory and the next writer removes them.
 - Search tokens are computed with the `cryptography` package's HMAC (same
   values as before).
+- Windows: a vault or a backup destination on a network share
+  (`\\server\share\...`) failed with "unavailable or corrupted"; SQLite
+  refused the server name in the database URI.
+- A vault that a 1.0.0 command had opened (and switched to SQLite's
+  write-ahead log before refusing it) could no longer be read from read-only
+  storage, and no later write switched it back. The next write now does.
+- On Windows and macOS, `backup` finds what an interrupted backup to the same
+  file left even when the path was typed in another letter case (it holds the
+  key), and a forced backup no longer refuses the archive because of such a
+  leftover's hard link.
+- A backup may be named `.agentvault.zip` or written to a folder such as
+  `.agentvault.old`, as in 1.0.0; only `.agentvault` and the folders an
+  interrupted command leaves beside it (`.agentvault.tmp-*`,
+  `.agentvault.previous-*`, `.agentvault.restore-*`) are refused.
 
 ### Added
 

@@ -35,7 +35,8 @@ it publishes leaves a complete, verified archive); the next backup to the same
 destination removes the temporary directories the interrupted one left, even
 if it then refuses to replace the archive (after ten minutes, so a backup still
 running is not disturbed). Only
-names a backup creates are removed. On a destination that does not support file
+names a backup creates are removed (on Windows and macOS, where file names
+ignore letter case, in any letter case). On a destination that does not support file
 locks (some network file systems), a running backup cannot be told from an
 interrupted one, so these directories are left in place: they ignore
 themselves in Git, but they hold a copy of the key, so delete them yourself
@@ -44,6 +45,8 @@ when no backup is running (`.<archive name>.<hex>.tmp` and
 described in [Recovery](recovery.md).
 
 Refused destinations: anything inside a `.agentvault` directory, in any project,
+or inside the folders an interrupted command leaves beside one
+(`.agentvault.tmp-*`, `.agentvault.previous-*`, `.agentvault.restore-*`),
 whatever the spelling (relative paths, `..`, symlinked routes, case variants);
 anything inside another project's vault directory seen under another name
 (through a bind mount or share; it is recognized by its database, key and lock

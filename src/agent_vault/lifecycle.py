@@ -50,10 +50,14 @@ from .validation import (
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
+    LEGACY_PREVIOUS_PREFIX,
+    LEGACY_RESTORE_PREFIX,
     PENDING_KEY_FILENAME,
+    ROOT_TEMP_PREFIX,
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
     STALE_AFTER_SECONDS,
+    STORAGE_DIRNAME,
     Session,
     VaultPaths,
     _session,
@@ -425,6 +429,24 @@ _VAULT_FILE_NAMES = frozenset(
 )
 
 
+# The folders that hold a vault's key and database: `.agentvault` itself and
+# the ones an interrupted init, restore or 1.0.0 restore leaves beside it. Other
+# names that merely start with ".agentvault" (an archive called
+# `.agentvault.zip`, say) are ordinary names.
+_VAULT_FOLDER_PREFIXES = tuple(
+    prefix.casefold()
+    for prefix in (ROOT_TEMP_PREFIX, LEGACY_PREVIOUS_PREFIX, LEGACY_RESTORE_PREFIX)
+)
+
+# Windows and macOS (by default) find a file under any letter case, so a
+# backup typed as `vault.zip` must also find what one to `Vault.zip` left.
+NAMES_IGNORE_CASE = fs.IS_WINDOWS or fs.IS_DARWIN
+
+
+def _own_names(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE if NAMES_IGNORE_CASE else 0)
+
+
 def _looks_like_vault(directory: Path) -> bool:
     has_key = any(
         os.path.lexists(directory / name) for name in (KEY_FILENAME, PENDING_KEY_FILENAME)
@@ -449,7 +471,7 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     for spelling in (absolute, resolved):
         for part in spelling.parts:
             folded = part.casefold()
-            if folded == ".agentvault" or folded.startswith(".agentvault."):
+            if folded == STORAGE_DIRNAME or folded.startswith(_VAULT_FOLDER_PREFIXES):
                 raise _refuse_vault_destination(part)
     # Another project's vault can be reached under any name (a bind mount, a
     # network share): refuse anything inside a directory that is a vault, and
@@ -494,7 +516,7 @@ def _links_in_own_workspaces(destination: Path) -> int:
     (``.<name>.<hex>.tmp/<name>``). That link is the tool's own, not a vault
     file's; any other link still counts.
     """
-    pattern = re.compile(rf"\.{re.escape(destination.name)}\.[0-9a-f]{{16}}\.tmp")
+    pattern = _own_names(rf"\.{re.escape(destination.name)}\.[0-9a-f]{{16}}\.tmp")
     count = 0
     try:
         entries = list(destination.parent.iterdir())
@@ -529,8 +551,8 @@ def _remove_stale_backup_temporaries(destination: Path) -> None:
     (32 hex digits; 1.0.0 took no lock, so its age alone decides).
     """
     name = re.escape(destination.name)
-    folders = re.compile(rf"\.{name}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[0-9a-f]{{32}})")
-    files = re.compile(rf"\.{name}\.(?:[0-9a-f]{{16}}|[0-9a-f]{{32}})\.tmp")
+    folders = _own_names(rf"\.{name}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[0-9a-f]{{32}})")
+    files = _own_names(rf"\.{name}\.(?:[0-9a-f]{{16}}|[0-9a-f]{{32}})\.tmp")
     for entry in destination.parent.iterdir():
         try:
             if fs.is_link(entry):

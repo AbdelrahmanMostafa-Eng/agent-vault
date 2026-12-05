@@ -39,6 +39,8 @@ npm run check:types                # TypeScript checking of the build and test s
 npm run build
 npm run lint                       # ESLint and html-validate on dist/
 npm run test:links                 # every internal link, anchor and asset
+npm run test:serve                 # the test server serves the current build, compressed as asked
+npm run test:code                  # code blocks: exact copy, blank lines, reader view, no short word broken
 npm run test:e2e                   # statuses, headers, compression, console, axe WCAG 2.2 AA, keyboard, every width 320-1920
 npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05 (*)
 npm run test:ignore                # Vercel builds whenever web/ changed since the last deployment

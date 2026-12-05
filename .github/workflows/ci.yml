@@ -208,6 +208,12 @@ jobs:
       - name: Install Chromium for Playwright
         run: npx playwright install --with-deps chromium
 
+      - name: Test server serves the current build
+        run: npm run test:serve
+
+      - name: Code blocks copy exactly and keep short words whole
+        run: npm run test:code
+
       - name: Smoke, accessibility and keyboard tests
         run: npm run test:e2e
 

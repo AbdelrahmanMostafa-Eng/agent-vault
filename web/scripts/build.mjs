@@ -13,6 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
+import { codeBlock, codeLine, escapeHtml, indentRules, inlineCode, joinLines } from "./code.mjs";
 import { renderPaths } from "./diagram.mjs";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -44,15 +45,6 @@ if (!releaseHeading) throw new Error(`CHANGELOG.md has no entry for ${VERSION}`)
 const RELEASED = !/unreleased/i.test(releaseHeading[1]);
 const VERSION_LABEL = RELEASED ? VERSION : `${VERSION}, unreleased`;
 
-/** @param {string} value */
-function escapeHtml(value) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 /** @param {string} text */
 function slug(text) {
   return text
@@ -66,45 +58,6 @@ function slug(text) {
 }
 
 // --- Code blocks ------------------------------------------------------------------
-
-/** Deepest indent a code line hangs from; deeper lines hang from this one. */
-const MAX_INDENT = 40;
-
-/**
- * One block per line of code. A line keeps its leading spaces, so a copy is
- * the exact text; a line too long for the screen wraps two characters deeper
- * than its own indent (the i<N> classes, generated with the stylesheet).
- * @param {string} line plain text of one line
- * @param {string} [html] its markup, when it is not just the escaped text
- */
-function codeLine(line, html = escapeHtml(line)) {
-  const indent = Math.min(line.length - line.trimStart().length, MAX_INDENT);
-  return `<span class="ln i${indent}">${html}</span>`;
-}
-
-/**
- * A code block. Its lines wrap rather than scroll, so it is never a keyboard
- * stop that does nothing at some widths, and never cut off at others.
- * @param {string} text plain text of the block
- */
-function codeBlock(text) {
-  return `<pre class="code"><code>${text.split("\n").map((line) => codeLine(line)).join("")}</code></pre>`;
-}
-
-/**
- * Inline code that may break between its words, never inside a short word
- * such as an option name; long paths and URLs may still break anywhere.
- * @param {string} html escaped text of the code
- */
-function inlineCode(html) {
-  /** Length as read, counting each character reference as one character. @param {string} text */
-  const length = (text) => text.replace(/&(?:[a-z]+|#\d+);/g, "x").length;
-  /** @param {string} word */
-  const unit = (word) => (length(word) <= 24 ? `<span class="nw">${word}</span>` : word);
-  const words = html.split(" ");
-  if (words.length === 1) return `<code${length(html) <= 24 ? ' class="nw"' : ""}>${html}</code>`;
-  return `<code>${words.map(unit).join(" ")}</code>`;
-}
 
 /**
  * Give hand-written inline code (in this file and the diagram) the same
@@ -314,13 +267,15 @@ const record = JSON.parse(readFileSync(join(CONTENT, "record.json"), "utf8"));
  */
 function hexDump(width) {
   const bytes = Buffer.from(record.record_hex, "hex");
-  /** @type {{ key: string, plaintext: boolean, offset: number, length: number }[]} */
+  /** @type {{ key: string, label: string, plaintext: boolean, offset: number, length: number }[]} */
   const fields = record.fields;
   const base = record.record_offset;
   /** @param {number} index */
   const fieldAt = (index) => fields.find((field) => index >= field.offset - base && index < field.offset - base + field.length);
   /** @type {{ html: string, ciphertext: boolean }[]} */
   const rows = [];
+  /** @type {Set<string>} */
+  const linked = new Set();
   const start = base - (base % width);
   for (let rowStart = start; rowStart < base + bytes.length; rowStart += width) {
     /** @type {string[]} */
@@ -334,7 +289,14 @@ function hexDump(width) {
       if (!group) return;
       const cls = group.key ? `f${group.plain ? " plain" : ""}` : "";
       const attrs = group.key ? ` class="${cls}" data-f="${group.key}"` : "";
-      hexParts.push(group.key ? `<span${attrs}>${group.hex.join(" ")}</span>` : group.hex.join(" "));
+      const hex = group.hex.join(" ");
+      if (group.key && !linked.has(group.key)) {
+        // The keyboard stop for a field is its first bytes: focusing them
+        // highlights the field where it can be seen, and following them leads
+        // to the legend entry that explains it.
+        linked.add(group.key);
+        hexParts.push(`<a${attrs} href="#field-${group.key}" aria-describedby="field-${group.key}">${hex}</a>`);
+      } else hexParts.push(group.key ? `<span${attrs}>${hex}</span>` : hex);
       asciiParts.push(group.key ? `<span${attrs}>${escapeHtml(group.ascii.join(""))}</span>` : escapeHtml(group.ascii.join("")));
       group = null;
     };
@@ -391,7 +353,8 @@ function annotatedJson() {
   };
   let section = "";
   let inTags = false;
-  return record.fetch_output
+  /** @type {string[]} */
+  const lines = record.fetch_output
     .trimEnd()
     .split("\n")
     .map((/** @type {string} */ line) => {
@@ -412,8 +375,8 @@ function annotatedJson() {
       const text = escapeHtml(line.slice(indent));
       const content = mapping ? `<span class="f ${mapping[1]}" data-f="${mapping[0]}">${text}</span>` : text;
       return codeLine(line, `${" ".repeat(indent)}${content}`);
-    })
-    .join("");
+    });
+  return joinLines(lines);
 }
 
 /**
@@ -471,7 +434,7 @@ function recordFigure() {
   const legend = fields
     .map((field) => {
       const name = /^[a-z_]+$/.test(field.label) ? `<code>${escapeHtml(field.label)}</code>` : escapeHtml(field.label);
-      return `<li class="${field.plaintext ? "plain" : ""}" data-f="${field.key}" tabindex="0"><b>${name}</b>${escapeHtml(field.note)} <span class="bytes">${field.length} bytes.</span></li>`;
+      return `<li class="${field.plaintext ? "plain" : ""}" data-f="${field.key}" id="field-${field.key}"><b>${name}</b>${escapeHtml(field.note)} <span class="bytes">${field.length} bytes.</span></li>`;
     })
     .join("\n");
   const bytes = Buffer.from(record.record_hex, "hex").length;
@@ -490,7 +453,7 @@ function recordFigure() {
 <ul class="record-legend">
 ${legend}
 </ul>
-<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, from SQLite's cell prefix to the end of the payload, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload; its size and the time it was encrypted do not. Point at a field, or move to it with the Tab key, to find it in the bytes and, where <code>fetch</code> prints it, in the JSON.</figcaption>
+<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, from SQLite's cell prefix to the end of the payload, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload; its size and the time it was encrypted do not. Point at a field to find it in the bytes and, where <code>fetch</code> prints it, in the JSON. With the keyboard, Tab moves through the first bytes of each field, and Enter goes to its description below.</figcaption>
 </figure>`;
 }
 
@@ -524,7 +487,7 @@ function inline(text) {
 function highlightRules() {
   const keys = [.../** @type {{ key: string }[]} */ (record.fields).map((field) => field.key), "project"];
   /** @param {string} target */
-  const rule = (target) => keys.map((key) => `.record-figure:has([data-f="${key}"]:is(:hover, :focus)) ${target}[data-f="${key}"]`).join(",\n");
+  const rule = (target) => keys.map((key) => `.record-figure:has([data-f="${key}"]:is(:hover, :focus, :target)) ${target}[data-f="${key}"]`).join(",\n");
   return `
 /* Generated by scripts/build.mjs from content/record.json. */
 ${rule("")} {
@@ -544,13 +507,6 @@ ${rule("")} {
 }
 }
 `;
-}
-
-/** Hanging indents for code lines: a wrapped line continues two characters past its indent. */
-function indentRules() {
-  const rules = [];
-  for (let indent = 0; indent <= MAX_INDENT; indent += 1) rules.push(`.ln.i${indent} { padding-left: ${indent + 2}ch; text-indent: -${indent + 2}ch; }`);
-  return `\n/* Generated by scripts/build.mjs. */\n${rules.join("\n")}\n`;
 }
 
 const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8") + highlightRules() + indentRules();

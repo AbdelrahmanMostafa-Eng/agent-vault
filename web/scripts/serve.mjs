@@ -6,16 +6,16 @@
  * the client accepts it), so Lighthouse measures the bytes visitors download.
  * Used by the screenshot, accessibility, smoke and Lighthouse tests.
  *
- *   node scripts/serve.mjs dist [port]
+ *   node scripts/serve.mjs dist [port]     (the folder is relative to web/, or absolute)
  */
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, normalize } from "node:path";
+import { dirname, extname, join, normalize, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
-const ROOT = join(WEB, process.argv[2] || "dist");
+const ROOT = resolvePath(WEB, process.argv[2] || "dist");
 const PORT = Number(process.argv[3] || 4173);
 const config = JSON.parse(readFileSync(join(WEB, "vercel.json"), "utf8"));
 
@@ -31,7 +31,7 @@ const TYPES = {
 };
 
 const COMPRESSED = new Set([".html", ".css", ".svg", ".xml", ".txt"]);
-/** @type {Map<string, Buffer>} */
+/** @type {Map<string, { stamp: string, body: Buffer }>} */
 const compressed = new Map();
 
 /**
@@ -41,25 +41,35 @@ const compressed = new Map();
  */
 function encodingFor(request, file) {
   if (!COMPRESSED.has(extname(file))) return null;
-  const accepted = String(request.headers["accept-encoding"] || "").split(",").map((part) => part.trim().split(";")[0]);
-  if (accepted.includes("br")) return "br";
-  if (accepted.includes("gzip")) return "gzip";
+  /** @type {Map<string, number>} */
+  const weights = new Map();
+  for (const part of String(request.headers["accept-encoding"] || "").split(",")) {
+    const [name, ...parameters] = part.trim().toLowerCase().split(";");
+    const q = parameters.map((parameter) => parameter.trim()).find((parameter) => parameter.startsWith("q="));
+    weights.set(name.trim(), q ? Number(q.slice(2)) || 0 : 1);
+  }
+  /** @param {string} name */
+  const accepts = (name) => (weights.get(name) ?? weights.get("*") ?? 0) > 0;
+  if (accepts("br")) return "br";
+  if (accepts("gzip")) return "gzip";
   return null;
 }
 
 /**
- * The file compressed once and kept, so compression adds no time to responses.
+ * The file compressed once and kept until it changes, so compression adds no
+ * time to responses and a rebuild is served at once.
  * @param {string} file
  * @param {"br" | "gzip"} encoding
  */
 function compressedBody(file, encoding) {
+  const { mtimeMs, size } = statSync(file);
+  const stamp = `${mtimeMs}:${size}`;
   const key = `${encoding}:${file}`;
-  let body = compressed.get(key);
-  if (!body) {
-    const raw = readFileSync(file);
-    body = encoding === "br" ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }) : gzipSync(raw, { level: 9 });
-    compressed.set(key, body);
-  }
+  const kept = compressed.get(key);
+  if (kept && kept.stamp === stamp) return kept.body;
+  const raw = readFileSync(file);
+  const body = encoding === "br" ? brotliCompressSync(raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }) : gzipSync(raw, { level: 9 });
+  compressed.set(key, { stamp, body });
   return body;
 }
 

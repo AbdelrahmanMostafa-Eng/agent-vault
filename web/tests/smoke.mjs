@@ -147,12 +147,35 @@ try {
     await page.close();
   }
 
+  // Each keyboard stop in the record highlights its field where it can be
+  // seen, on a phone and on a desktop screen.
+  for (const [width, height] of [[375, 667], [1440, 900]]) {
+    const page = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+    await page.goto(base + "/", { waitUntil: "networkidle" });
+    const stops = await page.locator(".record-figure").evaluate((figure) =>
+      [...figure.querySelectorAll("a[href], [tabindex='0']")].filter((node) => node.getClientRects().length).length,
+    );
+    if (!stops) problems.push(`/ (${width}x${height}): the record has no keyboard stops`);
+    for (let index = 0; index < stops; index += 1) {
+      const unseen = await page.locator(".record-figure").evaluate((figure, at) => {
+        const stop = /** @type {HTMLElement} */ ([...figure.querySelectorAll("a[href], [tabindex='0']")].filter((node) => node.getClientRects().length)[at]);
+        stop.focus();
+        const key = stop.getAttribute("data-f");
+        const lit = [...figure.querySelectorAll(`[data-f="${key}"]`)].filter((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)" && node !== stop.closest("li"));
+        const seen = lit.some((node) => [...node.getClientRects()].some((rect) => rect.bottom > 0 && rect.top < innerHeight && rect.width > 0));
+        return seen ? null : key;
+      }, index);
+      if (unseen) problems.push(`/ (${width}x${height}): the keyboard stop for "${unseen}" highlights nothing on screen`);
+    }
+    await page.close();
+  }
+
   // Every width from 320 to 1920 px, with the web fonts and with fallback
   // fonts:
   // - the page never scrolls sideways, and nothing scrolls without being a
   //   keyboard stop;
-  // - no keyboard stop is idle (only the record legend's entries are stops
-  //   that do not scroll);
+  // - no keyboard stop is idle;
+  // - no short word in a code block runs past the block's edge;
   // - a code block that cannot wrap (a hex dump) leaves 5% of its room spare,
   //   whether the browser draws characters at their exact width or rounds
   //   each to whole pixels, as CI's Chromium does;
@@ -180,7 +203,7 @@ try {
             const scrolls = /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth;
             const stop = element.getAttribute("tabindex") === "0";
             if (scrolls && !stop) faults.push(`${name(element)} scrolls but is not a keyboard stop`);
-            if (stop && !scrolls && !element.matches(".record-legend li")) faults.push(`${name(element)} is a keyboard stop that does not scroll`);
+            if (stop && !scrolls) faults.push(`${name(element)} is a keyboard stop that does not scroll`);
           }
           for (const pre of document.querySelectorAll('pre:not([tabindex="0"])')) {
             const style = getComputedStyle(pre);
@@ -209,6 +232,14 @@ try {
             }
             probe.remove();
             if (widest > room * 0.95) faults.push(`${name(pre)} has under 5% spare room`);
+          }
+          for (const pre of document.querySelectorAll("pre.code, pre.json")) {
+            if (!pre.getClientRects().length) continue;
+            const box = pre.getBoundingClientRect();
+            const right = box.right - parseFloat(getComputedStyle(pre).paddingRight) - parseFloat(getComputedStyle(pre).borderRightWidth);
+            for (const word of pre.querySelectorAll(".nw")) {
+              if ([...word.getClientRects()].some((rect) => rect.right > right + 0.5)) faults.push(`a word in ${name(pre)} runs past its edge`);
+            }
           }
           for (const svg of document.querySelectorAll("svg.dg")) {
             if (!svg.getClientRects().length) continue;
@@ -285,11 +316,16 @@ async function checkDetails(page, path) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     const keys = await page.locator(".record-legend li[data-f]").evaluateAll((items) => items.map((item) => /** @type {string} */ (item.getAttribute("data-f"))));
     for (const key of keys) {
-      await page.locator(`.record-legend li[data-f="${key}"]`).focus();
+      const stop = page.locator(`.record pre.hex a[data-f="${key}"]`).filter({ visible: true });
+      if ((await stop.count()) !== 1) {
+        problems.push(`${path}: the "${key}" field has ${await stop.count()} keyboard stops in the visible bytes, not one`);
+        continue;
+      }
+      await stop.focus();
       const unlit = await page.locator(`.record [data-f="${key}"]`).evaluateAll((nodes) =>
         nodes.length === 0 ? ["no element"] : nodes.filter((node) => getComputedStyle(node).backgroundColor === "rgba(0, 0, 0, 0)").map((node) => node.className),
       );
-      if (unlit.length) problems.push(`${path}: focusing the "${key}" legend entry does not highlight it in the record (${unlit.join(", ")})`);
+      if (unlit.length) problems.push(`${path}: focusing the first bytes of "${key}" does not highlight it in the record (${unlit.join(", ")})`);
     }
     await page.emulateMedia({ reducedMotion: null });
   }
@@ -314,6 +350,31 @@ async function checkDetails(page, path) {
     }).length,
   );
   if (garbled) problems.push(`${path}: ${garbled} code block(s) do not copy as their exact lines`);
+  // No short word in a code block or the JSON panel can break across lines.
+  const breakable = await page.locator("pre.code .ln, pre.json .ln").evaluateAll((lines) =>
+    lines.flatMap((line) => {
+      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+      /** @type {string[]} */
+      const words = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.parentElement?.closest(".nw")) continue;
+        words.push(...(node.textContent ?? "").split(" ").filter((word) => word && word.length <= 24));
+      }
+      return words;
+    }),
+  );
+  if (breakable.length) problems.push(`${path}: code can break inside ${breakable.slice(0, 5).map((word) => `"${word}"`).join(", ")}`);
+  // Without the stylesheet (a reader view), code still reads line by line.
+  const unstyled = await page.evaluate(() => {
+    for (const sheet of document.styleSheets) sheet.disabled = true;
+    const blocks = [...document.querySelectorAll("pre:has(> code), pre.json")].filter((block) => {
+      const expected = [...block.querySelectorAll(".ln")].map((line) => line.textContent).join("\n");
+      return /** @type {HTMLElement} */ (block).innerText.replace(/\n$/, "") !== expected;
+    }).length;
+    for (const sheet of document.styleSheets) sheet.disabled = false;
+    return blocks;
+  });
+  if (unstyled) problems.push(`${path}: ${unstyled} code block(s) run their lines together without the stylesheet`);
   // Inline code breaks between words, never inside a short one such as an
   // option name (long paths and URLs may still break anywhere).
   const broken = await page.locator(":not(pre) > code").evaluateAll((nodes) =>
@@ -332,6 +393,14 @@ async function checkDetails(page, path) {
   );
   if (path === "/" && colorOnly) problems.push(`${path}: ${colorOnly} readable-without-the-key mark(s) differ by color alone`);
   if (path === "/" && !(await page.locator(".legend-key .sample").count())) problems.push(`${path}: the legend does not show the mark used for readable bytes`);
+  if (path === "/") {
+    // Safari before 26.2 drops a text-decoration shorthand that has a style or
+    // a thickness, and with it the mark; the longhands work everywhere.
+    const href = await page.locator('link[rel="stylesheet"]').first().getAttribute("href");
+    const css = await (await page.request.get(new URL(String(href), page.url()).href)).text();
+    const shorthands = [...css.matchAll(/text-decoration\s*:\s*([^;}]+)/g)].map((match) => match[1].trim()).filter((value) => !/^(none|underline|overline|line-through)$/.test(value));
+    if (shorthands.length) problems.push(`${path}: the stylesheet sets text-decoration to "${shorthands.join('", "')}", which Safari before 26.2 ignores`);
+  }
   const synthesized = await page.locator("code, kbd, pre").evaluateAll((nodes) =>
     nodes.filter((node) => {
       const style = getComputedStyle(node);
@@ -382,4 +451,4 @@ if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, compression, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts, code and JSON copy, inline code and readable-byte marks clean; no motion with reduced motion; record bytes on the first screen at 360x740, 375x667 and 390x844; at every width from 320 to 1920 px, with web and fallback fonts, no overflow, no idle or unreachable stops, 5% spare room in code that cannot wrap and diagram text of 10.5 px or more; keyboard pass clean at 360 and 1440 px`);
+console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, compression, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts, code and JSON copy, code without the stylesheet, unbreakable short words, inline code and readable-byte marks clean; every record keyboard stop lights its field on screen at 375x667 and 1440x900; no motion with reduced motion; record bytes on the first screen at 360x740, 375x667 and 390x844; at every width from 320 to 1920 px, with web and fallback fonts, no overflow, no idle or unreachable stops, 5% spare room in code that cannot wrap and diagram text of 10.5 px or more; keyboard pass clean at 360 and 1440 px`);

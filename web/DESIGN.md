@@ -68,10 +68,14 @@ the right, the JSON `agent-vault fetch` printed for it. A legend lists every fie
 payload) with its size. Plaintext fields (the cell prefix and record header, the id,
 the timestamps and the token header, whose time is readable without the key) are
 marked in the signal color and with a dotted underline, so the meaning survives
-forced colors and monochrome screens; the kind token and the ciphertext are not. Hovering or
-focusing a field or its legend entry highlights it in both panels (CSS `:has()`,
-no script; one rule per field, generated from the record by the build; in forced
-colors the highlight is an outline). The panels stack up to 819 px. The hex
+forced colors and monochrome screens (with the `text-decoration` longhands,
+which every browser keeps); the kind token and the ciphertext are not. Hovering
+a field or its legend entry highlights it in both panels (CSS `:has()`, no
+script; one rule per field, generated from the record by the build; in forced
+colors the highlight is an outline). The keyboard stops are the first bytes of
+each field in the dump on screen: focusing them highlights the field where it
+can be seen, and they link to the field's legend entry, which is highlighted
+when it is the target. The social card marks its readable bytes the same way. The panels stack up to 819 px. The hex
 dump shows sixteen bytes per line beside the JSON from 1200 px and in the
 stacked view from 660 px, eight bytes per line otherwise, and leaves out the
 offset column below 380 px; it never wraps, and the smoke test checks at every
@@ -104,10 +108,15 @@ is drawn under 10.5 px at any width. Hairlines and labels only, in
 ## Code
 
 Code blocks wrap rather than scroll: one block per line, the indent kept in the
-text, and a wrapped line hanging two characters past its own indent. A copy is
-the exact text, nothing scrolls sideways, and no code block is a keyboard stop.
-Inline code breaks between words, never inside a short one such as an option
-name.
+text, and a wrapped line hanging two characters past its own indent, but never
+so deep that a 24-character word no longer fits beside it. Words of up to 24
+characters (option names, values) never break; longer ones (URLs, long choice
+lists) may. The lines are separated by newlines too, so a reader view without
+the stylesheet shows them line by line, and an empty line holds a `<br>`, so a
+copy keeps it. A copy is the exact text, nothing scrolls sideways, and no code
+block is a keyboard stop. Inline code follows the same rule for short words.
+The markup is written by `scripts/code.mjs`, tested on its own by
+`tests/code-blocks.mjs`.
 
 ## Pages
 

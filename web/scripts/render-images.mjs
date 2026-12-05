@@ -67,11 +67,11 @@ p{font-size:30px;line-height:1.3;margin:28px 40px 0 0;max-width:15em}
 .u{font-size:20px;color:#4a4a4a}
 .r{padding:64px 56px 56px 48px;font-family:M;font-size:19px;line-height:1.65;color:#4a4a4a;display:flex;flex-direction:column;gap:30px}
 .r b{display:block;font-family:A;font-stretch:87.5%;font-weight:640;color:#111;font-size:20px;margin-bottom:8px}
-i{font-style:normal;color:#b83a0b}.o{color:#8a8a8a}pre{margin:0;font:inherit;white-space:pre}
-.k{display:flex;align-items:center;gap:10px;font-family:A;font-size:18px}.k span{width:12px;height:12px;background:#b83a0b}
+i{font-style:normal;color:#b83a0b;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:2px;text-underline-offset:5px;text-decoration-skip-ink:none}.o{color:#8a8a8a}pre{margin:0;font:inherit;white-space:pre}
+.k{display:flex;align-items:center;gap:10px;font-family:A;font-size:18px}.k i{font-family:M;font-size:19px}
 </style></head><body>
 <div class="l"><div><h1>Agent-Vault</h1><p>An encrypted, local memory store for AI agents.</p></div><div class="u">Version ${escape(versionLabel)} · MIT · Python CLI</div></div>
-<div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>Lines agent-vault fetch printed</b><pre>${json.join("\n")}</pre></div><div class="k"><span></span>Readable without the key</div></div>
+<div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>Lines agent-vault fetch printed</b><pre>${json.join("\n")}</pre></div><div class="k"><i>7b</i>Readable without the key</div></div>
 </body></html>`;
 
 const OG = join(WEB, "public", "og.png");
@@ -106,6 +106,13 @@ function withText(png, keyword, text) {
 }
 
 if (process.argv.includes("--check")) {
+  // As on the page, readable bytes are marked by more than their color, and
+  // the legend shows that mark.
+  const marks = card.match(/(?:^|[}\n])i\{([^}]*)\}/);
+  if (!marks || !/text-decoration-line:underline/.test(marks[1]) || !/text-decoration-style:dotted/.test(marks[1]) || !/<div class="k"><i>/.test(card)) {
+    console.error("the card marks readable bytes by color alone, or its legend does not show the mark");
+    process.exit(1);
+  }
   if (pngText(readFileSync(OG), SOURCE_KEY) !== sourceHash) {
     console.error("public/og.png was not rendered from the current record and template; run node scripts/render-images.mjs");
     process.exit(1);

@@ -14,6 +14,8 @@
     "lint": "eslint scripts tests && html-validate \"dist/**/*.html\"",
     "test:links": "node scripts/check-links.mjs dist",
     "test:ignore": "node tests/ignore-command.mjs",
+    "test:serve": "node tests/serve.mjs",
+    "test:code": "node tests/code-blocks.mjs",
     "test:e2e": "node tests/smoke.mjs",
     "serve": "node scripts/serve.mjs dist",
     "test:lighthouse": "node tests/lighthouse.mjs",

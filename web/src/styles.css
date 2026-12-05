@@ -671,7 +671,11 @@ td:first-child {
 .peek-code .r,
 .legend-key .sample,
 .record-legend .plain b {
-  text-decoration: underline dotted 1px;
+  /* Longhands: Safari before 26.2 drops the whole shorthand when it has a
+     style or a thickness. */
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
   text-underline-offset: 3px;
   text-decoration-skip-ink: none;
 }
@@ -686,22 +690,20 @@ td:first-child {
 
 /* Code blocks and the JSON panel wrap rather than scroll: one block per
    line, the indent kept in the text (so a copy is exact), and a wrapped line
-   hanging two characters past its indent (the generated .ln.i<N> rules). */
+   hanging two characters past its indent (the generated .ln.i<N> rules,
+   measured against the block's width). The newlines between the lines are
+   for reading without the stylesheet; here the blocks separate the lines. */
 pre.code,
 pre.json {
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
+  container-type: inline-size;
 }
 
 pre.code .ln,
 pre.json .ln {
   display: block;
-}
-
-/* An empty line keeps its height. */
-pre.code .ln:empty::after {
-  content: "";
-  display: inline-block;
+  white-space: pre-wrap;
 }
 
 .hex .gap {
@@ -777,11 +779,14 @@ pre.code .ln:empty::after {
   border-radius: 1px;
 }
 
-/* Pointing at a field, or focusing its legend entry, highlights it in both
-   views: scripts/build.mjs appends one rule per field of content/record.json. */
+/* Pointing at a field, focusing its first bytes, or following them to its
+   legend entry highlights it in both views: scripts/build.mjs appends one
+   rule per field of content/record.json. The first bytes are links that look
+   like the bytes around them. */
 
-.record-legend li:focus-visible {
-  outline-offset: -3px;
+.hex a.f {
+  color: inherit;
+  text-decoration-line: none;
 }
 
 .record-legend {

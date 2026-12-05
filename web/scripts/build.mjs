@@ -67,19 +67,52 @@ function slug(text) {
 
 // --- Code blocks ------------------------------------------------------------------
 
-/**
- * Characters a code block shows on one line at the narrowest supported width
- * (320 px). A longer block scrolls sideways there, so it is a keyboard stop
- * with a name; a shorter one never scrolls and is not a stop. The smoke test
- * checks both at 320 px.
- */
-const CODE_COLUMNS = 33;
+/** Deepest indent a code line hangs from; deeper lines hang from this one. */
+const MAX_INDENT = 40;
 
-/** @param {string} text plain text of the block */
+/**
+ * One block per line of code. A line keeps its leading spaces, so a copy is
+ * the exact text; a line too long for the screen wraps two characters deeper
+ * than its own indent (the i<N> classes, generated with the stylesheet).
+ * @param {string} line plain text of one line
+ * @param {string} [html] its markup, when it is not just the escaped text
+ */
+function codeLine(line, html = escapeHtml(line)) {
+  const indent = Math.min(line.length - line.trimStart().length, MAX_INDENT);
+  return `<span class="ln i${indent}">${html}</span>`;
+}
+
+/**
+ * A code block. Its lines wrap rather than scroll, so it is never a keyboard
+ * stop that does nothing at some widths, and never cut off at others.
+ * @param {string} text plain text of the block
+ */
 function codeBlock(text) {
-  const longest = Math.max(...text.split("\n").map((line) => line.length));
-  const scrolls = longest > CODE_COLUMNS ? ' tabindex="0" role="group" aria-label="Code"' : "";
-  return `<pre${scrolls}><code>${escapeHtml(text)}</code></pre>`;
+  return `<pre class="code"><code>${text.split("\n").map((line) => codeLine(line)).join("")}</code></pre>`;
+}
+
+/**
+ * Inline code that may break between its words, never inside a short word
+ * such as an option name; long paths and URLs may still break anywhere.
+ * @param {string} html escaped text of the code
+ */
+function inlineCode(html) {
+  /** Length as read, counting each character reference as one character. @param {string} text */
+  const length = (text) => text.replace(/&(?:[a-z]+|#\d+);/g, "x").length;
+  /** @param {string} word */
+  const unit = (word) => (length(word) <= 24 ? `<span class="nw">${word}</span>` : word);
+  const words = html.split(" ");
+  if (words.length === 1) return `<code${length(html) <= 24 ? ' class="nw"' : ""}>${html}</code>`;
+  return `<code>${words.map(unit).join(" ")}</code>`;
+}
+
+/**
+ * Give hand-written inline code (in this file and the diagram) the same
+ * treatment as Markdown's.
+ * @param {string} html
+ */
+function keepCodeWords(html) {
+  return html.replace(/<code>([^<]*)<\/code>/g, (_, text) => inlineCode(text));
 }
 
 // --- Routes -----------------------------------------------------------------------
@@ -166,13 +199,7 @@ function markdown() {
         return `${codeBlock(text)}\n`;
       },
       codespan({ text }) {
-        // Lines may break between words of inline code, never inside a short word
-        // such as an option name; long paths and URLs may still break anywhere.
-        /** @param {string} word */
-        const unit = (word) => (word.length <= 24 ? `<span class="nw">${escapeHtml(word)}</span>` : escapeHtml(word));
-        const words = text.split(" ");
-        if (words.length === 1) return `<code${text.length <= 24 ? ' class="nw"' : ""}>${escapeHtml(text)}</code>`;
-        return `<code>${words.map(unit).join(" ")}</code>`;
+        return inlineCode(escapeHtml(text));
       },
     },
   });
@@ -262,7 +289,7 @@ ${page.route === "/404" ? "" : `<meta property="og:url" content="${canonical}">\
 </div>
 </header>
 <main id="main" class="wrap">
-${page.body}
+${keepCodeWords(page.body)}
 </main>
 <footer class="site-footer">
 <div class="wrap">
@@ -381,12 +408,10 @@ function annotatedJson() {
         mapping = ["payload", "secret"];
         if (line.includes("]")) inTags = false;
       }
-      const indent = line.match(/^ */)?.[0].length ?? 0;
+      const indent = line.length - line.trimStart().length;
       const text = escapeHtml(line.slice(indent));
       const content = mapping ? `<span class="f ${mapping[1]}" data-f="${mapping[0]}">${text}</span>` : text;
-      // One block per line. The indent stays in the text, so a copy is the
-      // real output; the class only hangs wrapped lines two characters deeper.
-      return `<span class="ln i${Math.min(indent, 10)}">${" ".repeat(indent)}${content}</span>`;
+      return codeLine(line, `${" ".repeat(indent)}${content}`);
     })
     .join("");
 }
@@ -435,7 +460,7 @@ function recordPeek() {
 <pre class="peek-code">${lines(id.offset, 3)}\n<span class="off">     …</span>\n${lines(token.offset, 2)}</pre>
 <p class="peek-label">Three of the lines <code>agent-vault fetch</code> printed</p>
 <pre class="peek-code peek-json">${json}</pre>
-<p class="legend-key"><span class="swatch" aria-hidden="true"></span>Readable without the key</p>
+<p class="legend-key"><span class="sample" aria-hidden="true">7b</span>Readable without the key</p>
 <p class="peek-more"><a href="#record-title">The whole record, field by field</a></p>
 </aside>`;
 }
@@ -465,7 +490,7 @@ function recordFigure() {
 <ul class="record-legend">
 ${legend}
 </ul>
-<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, from SQLite's cell prefix to the end of the payload, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload; its size and the time it was encrypted do not. Point at a field, or move to it with the Tab key, to find it in both views.</figcaption>
+<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, from SQLite's cell prefix to the end of the payload, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload; its size and the time it was encrypted do not. Point at a field, or move to it with the Tab key, to find it in the bytes and, where <code>fetch</code> prints it, in the JSON.</figcaption>
 </figure>`;
 }
 
@@ -511,10 +536,24 @@ ${rule(".plain")} {
   background: var(--signal-wash);
   box-shadow: 0 0 0 1px var(--signal-wash);
 }
+
+/* Forced colors drop backgrounds and shadows: outline the field instead. */
+@media (forced-colors: active) {
+${rule("")} {
+  outline: 2px solid Highlight;
+}
+}
 `;
 }
 
-const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8") + highlightRules();
+/** Hanging indents for code lines: a wrapped line continues two characters past its indent. */
+function indentRules() {
+  const rules = [];
+  for (let indent = 0; indent <= MAX_INDENT; indent += 1) rules.push(`.ln.i${indent} { padding-left: ${indent + 2}ch; text-indent: -${indent + 2}ch; }`);
+  return `\n/* Generated by scripts/build.mjs. */\n${rules.join("\n")}\n`;
+}
+
+const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8") + highlightRules() + indentRules();
 const STYLESHEET = `/styles.${createHash("sha256").update(STYLESHEET_SOURCE).digest("hex").slice(0, 10)}.css`;
 
 function homePage() {
@@ -543,11 +582,11 @@ ${codeBlock(`pipx install "git+${REPO_URL}.git"`)}
 
 <section class="section" aria-labelledby="record-title">
 <div class="margin"><h2 id="record-title">One record, twice</h2></div>
-<div class="body record-intro"><p>The same memory where it is stored and where an agent receives it. Everything in the signal color can be read by anyone with the file, without the key.</p><p class="legend-key"><span class="swatch" aria-hidden="true"></span>Readable without the key</p></div>
+<div class="body record-intro"><p>The same memory where it is stored and where an agent receives it. Everything in the signal color, underlined with dots, can be read by anyone with the file, without the key.</p><p class="legend-key"><span class="sample" aria-hidden="true">7b</span>Readable without the key</p></div>
 <div class="full">${recordFigure()}</div>
 </section>
 
-<section class="section" aria-labelledby="paths-title">
+<section class="section paths-section" aria-labelledby="paths-title">
 <div class="margin"><h2 id="paths-title">Paths through the vault</h2><p>Every command on an existing vault follows one of the first three paths. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the fourth path, run by the next command that writes, finishes or discards the rest. <code>init</code>, and <code>restore</code> into a new directory, build the vault in a temporary directory and rename it into place; <code>verify --repair</code> removes one that a killed command left. <a href="/docs/recovery">How recovery works</a>.</p></div>
 <div class="body">${renderPaths()}</div>
 </section>

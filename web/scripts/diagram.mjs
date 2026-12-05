@@ -73,7 +73,7 @@ export const PLATES = [
       { file: "context.db", segments: [[0, 3, "read, writes refused (query_only)", "reading", "old"]] },
     ],
     crashes: [],
-    note: "Rows come back newest first; the kind and tag tokens are only used to filter with <code>--kind</code> and <code>--tag</code>. A reader changes no memory, so killing it at any step leaves the vault as it was. Readers share the lock; a writer waits for all of them.",
+    note: "Rows come back newest first, by the second they were recorded, then by id; the kind and tag tokens are only used to filter with <code>--kind</code> and <code>--tag</code>. A reader changes no memory, so killing it at any step leaves the vault as it was. Readers share the lock; a writer waits for all of them.",
   },
   {
     id: "switch",
@@ -192,7 +192,9 @@ function description(plate) {
  */
 function svg(plate, mode) {
   const wide = mode === "wide";
-  const width = wide ? 840 : 340;
+  // The narrow drawing is 312 wide so that, drawn 288 px wide at 320 px, its
+  // smallest text is still 10.5 px.
+  const width = wide ? 840 : 312;
   const labelWidth = wide ? 176 : 0;
   const stepSize = wide ? 13 : 12;
   const segSize = wide ? 12.5 : 11.5;

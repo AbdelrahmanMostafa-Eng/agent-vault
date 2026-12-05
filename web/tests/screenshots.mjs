@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Screenshot every page at 360, 768, 1024 and 1440 px in light and dark themes,
+ * Screenshot every page at 320, 360, 390, 768, 1024, 1280, 1440 and 1920 px in light and dark themes,
  * and report console errors and horizontal page overflow.
  *
  *   node tests/screenshots.mjs http://localhost:4173 OUTPUT_DIR [page ...]
@@ -11,7 +11,7 @@ import { chromium } from "playwright";
 
 const [base = "http://localhost:4173", out = "screenshots", ...only] = process.argv.slice(2);
 const PAGES = ["/", "/docs", "/docs/quickstart", "/docs/cli", "/docs/schema", "/docs/backup", "/docs/recovery", "/docs/troubleshooting", "/security", "/changelog", "/missing-page"];
-const WIDTHS = [360, 768, 1024, 1440];
+const WIDTHS = [320, 360, 390, 768, 1024, 1280, 1440, 1920];
 const THEMES = /** @type {const} */ (["light", "dark"]);
 
 mkdirSync(out, { recursive: true });

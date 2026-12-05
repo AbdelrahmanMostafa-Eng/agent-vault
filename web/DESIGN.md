@@ -23,7 +23,10 @@ are actually tables, and no decoration that does not carry information.
   align (tables, hex offsets).
 - **IBM Plex Mono** (400/500, SIL OFL 1.1), self-hosted, used only for real code,
   commands, file names and captured output.
-- Scale (minor third, rounded): 14, 15.5, 17, 20, 24, 30, 40, 52. Sentence case
+- Scale (minor third, rounded) for prose and headings: 14, 15.5, 17, 20, 24, 30,
+  40, 52, with smaller steps where the screen narrows. Dense parts (the record
+  and its legend, the diagram, code, tables) use in-between sizes from 12 to
+  19 px, chosen so a line of code or hex fits its column. Sentence case
   everywhere; no tracked-out uppercase labels.
 
 ## Color
@@ -48,7 +51,8 @@ Links are ink with an underline. All text pairs meet WCAG 2.2 AA in both themes.
 
 ## Grid
 
-12 columns, 1200 px max, 24 px gutters, 32 px outer margin (16 px at 360 px).
+12 columns, 1200 px max, 24 px gutters, 32 px outer margin (24 px up to 900 px,
+16 px up to 620 px).
 Sections start with a full-width hairline rule. Columns 1-3 hold the section title
 and short margin notes; columns 4-12 hold the content. The rule and the margin
 column are the visible grid. Below 900 px it collapses to one column and the
@@ -63,15 +67,22 @@ the right, the JSON `agent-vault fetch` printed for it. A legend lists every fie
 (cell prefix, record header, id, created_at, sort key, kind token, token header,
 payload) with its size. Plaintext fields (the cell prefix and record header, the id,
 the timestamps and the token header, whose time is readable without the key) are
-marked in the signal color; the kind token and the ciphertext are not. Hovering or
+marked in the signal color and with a dotted underline, so the meaning survives
+forced colors and monochrome screens; the kind token and the ciphertext are not. Hovering or
 focusing a field or its legend entry highlights it in both panels (CSS `:has()`,
-no script; one rule per field, generated from the record by the build). Panels
-stack on narrow screens; eight bytes per line fit down to 320 px. The JSON keeps
-its real indentation, so a copy is the captured output.
+no script; one rule per field, generated from the record by the build; in forced
+colors the highlight is an outline). The panels stack up to 819 px. The hex
+dump shows sixteen bytes per line beside the JSON from 1200 px and in the
+stacked view from 660 px, eight bytes per line otherwise, and leaves out the
+offset column below 380 px; it never wraps, and the smoke test checks at every
+width that each line has room to spare, even where a browser rounds characters
+to whole pixels. The JSON keeps its real indentation and wraps with a hanging
+indent, so a copy is the captured output.
 
 The first screen shows a peek at the same record: the hex lines of its id and of
-its token header, and three lines of the `fetch` output, exactly as printed, beside the headline on wide
-screens and under the lede on narrow ones, with a link to the full view.
+its token header, and three lines of the `fetch` output, exactly as printed, beside the headline from
+1024 px and straight after it below that (the lede follows), so a small phone's
+first screen shows bytes, with a link to the full view.
 `capture_record.py --check` compares the committed capture with a fresh one, and
 the social card (`og.png`) is rendered from it and checked by a hash.
 
@@ -85,7 +96,18 @@ the next writing command runs first. Each plate has one row per file in
 them, a heavy rule at the one step that makes the change take effect, and lettered
 points where a killed process stops, explained below the plate. Drawn twice from
 one model (`scripts/diagram.mjs`): a wide SVG with file names to the left, a narrow
-one with names above each row. Hairlines and labels only, in `currentColor`.
+one (up to 819 px) with names above each row. From 901 to 1199 px the section is
+one column, so the wide drawing is not squeezed into the body column; no label
+is drawn under 10.5 px at any width. Hairlines and labels only, in
+`currentColor`.
+
+## Code
+
+Code blocks wrap rather than scroll: one block per line, the indent kept in the
+text, and a wrapped line hanging two characters past its own indent. A copy is
+the exact text, nothing scrolls sideways, and no code block is a keyboard stop.
+Inline code breaks between words, never inside a short one such as an option
+name.
 
 ## Pages
 

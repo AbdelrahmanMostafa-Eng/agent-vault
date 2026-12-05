@@ -194,10 +194,16 @@ writing an archive that `restore` would reject.
 
 ### Text is not UTF-8
 
+> `stdin content must be valid UTF-8`
+
+> `content file must be valid UTF-8`
+
 > `content is not valid Unicode text (it contains lone surrogate code points, usually from bytes that are not UTF-8); check the input encoding`
 
-The text came from bytes that are not UTF-8. Convert the input to UTF-8, or
-pass it with `--file`, which reports exactly that.
+The text came from bytes that are not UTF-8. Convert the input to UTF-8.
+`--stdin` and `--file` read bytes and report the first two messages; text
+given as an argument has already been decoded by the shell and Python, so
+bytes that are not UTF-8 show up as the third.
 
 ### Control characters
 

@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Lighthouse (mobile) on every page type of a served build.
+ * Lighthouse (mobile) on every page of a served build.
  *
  *   node tests/lighthouse.mjs [base-url]   (default: starts scripts/serve.mjs on dist)
  *
@@ -20,7 +20,22 @@ import lighthouse from "lighthouse";
 import { chromium } from "playwright";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
-const PAGE_TYPES = { home: "/", docs: "/docs/recovery", reference: "/docs/cli", security: "/security", changelog: "/changelog", "not found": "/404" };
+// Every route. A real 404 response cannot be audited (Lighthouse stops with
+// ERRORED_DOCUMENT_REQUEST), so the not-found page is audited at /404, where
+// the same page is served with status 200; the smoke test checks the 404 status.
+const PAGE_TYPES = {
+  home: "/",
+  "docs index": "/docs",
+  quickstart: "/docs/quickstart",
+  reference: "/docs/cli",
+  schema: "/docs/schema",
+  backup: "/docs/backup",
+  recovery: "/docs/recovery",
+  troubleshooting: "/docs/troubleshooting",
+  security: "/security",
+  changelog: "/changelog",
+  "not found": "/404",
+};
 let base = process.argv[2];
 let server = null;
 if (!base) {
@@ -64,7 +79,7 @@ try {
     }
     const lcp = Number(audits["largest-contentful-paint"].numericValue);
     const cls = Number(audits["cumulative-layout-shift"].numericValue);
-    rows.push(`${type.padEnd(10)} ${path.padEnd(16)} perf ${scores.performance} a11y ${scores.accessibility} bp ${scores["best-practices"]} seo ${scores.seo}  LCP ${(lcp / 1000).toFixed(2)} s  CLS ${cls.toFixed(3)}${note}`);
+    rows.push(`${type.padEnd(15)} ${path.padEnd(22)} perf ${scores.performance} a11y ${scores.accessibility} bp ${scores["best-practices"]} seo ${scores.seo}  LCP ${(lcp / 1000).toFixed(2)} s  CLS ${cls.toFixed(3)}${note}`);
     for (const [key, score] of Object.entries(scores)) {
       if (score < 95) {
         const failing = Object.values(audits)

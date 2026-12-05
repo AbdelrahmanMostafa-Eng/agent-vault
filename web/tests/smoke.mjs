@@ -8,11 +8,12 @@
  * security headers, no console errors or CSP violations, no horizontal page
  * scroll, no scripts, and axe-core with the WCAG 2.0/2.1/2.2 A and AA rules.
  * Every page also has a unique title, a plain-text description of a useful
- * length, and complete link-preview metadata. At 320, 390, 768 and 1024 px with
- * reduced motion: no horizontal page scroll, every scrolling element is a
- * keyboard stop, every other keyboard stop scrolls at 320 px, and nothing
- * moves. On the home page, selecting the
- * JSON panel gives exactly the captured CLI output, indentation included. Then a
+ * length, and complete link-preview metadata. With reduced motion nothing
+ * moves. On the home page, selecting the JSON panel gives exactly the captured
+ * CLI output, indentation included, and the first screen of a small phone shows
+ * bytes of the record. At every width from 320 to 1920 px, with web and
+ * fallback fonts: no sideways scroll, no idle keyboard stop, room to spare in
+ * code that cannot wrap, and diagram text no smaller than 10.5 px. Then a
  * keyboard pass at both widths: the skip link is the first stop and every focus
  * stop, until focus leaves the page, shows a visible outline.
  */
@@ -103,48 +104,49 @@ try {
     }
   }
 
-  // More widths, with reduced motion: no page scrolls sideways, whatever
-  // scrolls can be reached with the keyboard, a keyboard stop that is only
-  // there for scrolling scrolls at the narrowest width, and nothing moves.
-  for (const width of [320, 390, 768, 1024]) {
+  // With reduced motion, nothing moves.
+  for (const width of [320, 1024]) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: "reduce" });
     const page = await context.newPage();
     for (const path of PAGES) {
       await page.goto(base + path, { waitUntil: "networkidle" });
-      const found = await page.evaluate((narrowest) => {
-        const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
-        /** @type {string[]} */
-        const unreachable = [];
-        /** @type {string[]} */
-        const idle = [];
-        /** @type {string[]} */
-        const moving = [];
-        for (const element of document.querySelectorAll("body *")) {
-          const style = getComputedStyle(element);
-          const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).split(" ")[0]}` : ""}`;
-          const scrolls = /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth;
-          if (scrolls && element.getAttribute("tabindex") !== "0") unreachable.push(name);
-          // Legend entries are stops for their highlight, not for scrolling.
-          if (narrowest && element.matches('[tabindex="0"]:not(.record-legend li)') && !scrolls) idle.push(name);
-          const durations = `${style.transitionDuration},${style.animationDuration}`.split(",");
-          if (durations.some((value) => parseFloat(value) > 0)) moving.push(name);
-        }
-        return { overflow, unreachable, idle, moving };
-      }, width === 320);
-      const label = `${path} (${width}px)`;
-      if (found.overflow > 0) problems.push(`${label}: horizontal page overflow ${found.overflow}px`);
-      if (found.unreachable.length) problems.push(`${label}: scrolls but is not a keyboard stop: ${found.unreachable.join(", ")}`);
-      if (found.idle.length) problems.push(`${label}: keyboard stop that never scrolls: ${found.idle.join(", ")}`);
-      if (found.moving.length) problems.push(`${label}: moves although reduced motion is requested: ${found.moving.join(", ")}`);
+      const moving = await page.evaluate(() =>
+        [...document.querySelectorAll("body *")]
+          .filter((element) => {
+            const style = getComputedStyle(element);
+            return `${style.transitionDuration},${style.animationDuration}`.split(",").some((value) => parseFloat(value) > 0);
+          })
+          .map((element) => `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).split(" ")[0]}` : ""}`),
+      );
+      if (moving.length) problems.push(`${path} (${width}px): moves although reduced motion is requested: ${moving.join(", ")}`);
     }
     await context.close();
   }
 
-  // Every width from 320 to 1600 px, with the web fonts and with fallback
-  // fonts: the page never scrolls sideways, whatever scrolls is a keyboard
-  // stop, and a code block that is not a keyboard stop (a hex dump, a short
-  // command) leaves 5% of its room spare, so a browser that rounds character
-  // widths differently (as CI's did) still fits it without scrolling.
+  // The first screen of a small phone shows real bytes of the record.
+  for (const [width, height] of [[360, 740], [375, 667], [390, 844]]) {
+    const page = await browser.newPage({ viewport: { width, height } });
+    await page.goto(base + "/", { waitUntil: "networkidle" });
+    const bottom = await page.locator(".peek-code").first().evaluate((node) => {
+      const line = document.createRange();
+      line.setStart(node, 0);
+      line.setEnd(node, 1);
+      return line.getBoundingClientRect().bottom;
+    });
+    if (bottom > height) problems.push(`/ (${width}x${height}): the first line of the record peek is below the first screen (at ${Math.round(bottom)} px)`);
+    await page.close();
+  }
+
+  // Every width from 320 to 1920 px, with the web fonts and with fallback
+  // fonts:
+  // - the page never scrolls sideways, and nothing scrolls without being a
+  //   keyboard stop;
+  // - no keyboard stop is idle (only the record legend's entries are stops
+  //   that do not scroll);
+  // - a code block that cannot wrap (a hex dump) leaves 5% of its room spare,
+  //   whether the browser draws characters at their exact width or rounds
+  //   each to whole pixels, as CI's Chromium does;
+  // - the diagram's text is never drawn smaller than 10.5 px.
   for (const fonts of ["web fonts", "fallback fonts"]) {
     const page = await browser.newPage({ viewport: { width: 320, height: 900 } });
     if (fonts === "fallback fonts") await page.route("**/fonts/**", (route) => route.abort());
@@ -154,23 +156,26 @@ try {
       await page.evaluate(() => document.fonts.ready);
       /** @type {Map<string, number[]>} */
       const found = new Map();
-      for (let width = 320; width <= 1600; width += 1) {
+      for (let width = 320; width <= 1920; width += 1) {
         await page.setViewportSize({ width, height: 900 });
         const faults = await page.evaluate(() => {
           /** @type {string[]} */
           const faults = [];
+          /** @param {Element} element */
+          const name = (element) => `${element.tagName.toLowerCase()}${element.className && typeof element.className === "string" ? `.${element.className.split(" ").join(".")}` : ""}`;
           const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
           if (overflow > 0) faults.push("the page scrolls sideways");
           for (const element of document.querySelectorAll("body *")) {
             const style = getComputedStyle(element);
-            const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).split(" ").join(".")}` : ""}`;
             const scrolls = /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth;
-            if (scrolls && element.getAttribute("tabindex") !== "0") faults.push(`${name} scrolls but is not a keyboard stop`);
+            const stop = element.getAttribute("tabindex") === "0";
+            if (scrolls && !stop) faults.push(`${name(element)} scrolls but is not a keyboard stop`);
+            if (stop && !scrolls && !element.matches(".record-legend li")) faults.push(`${name(element)} is a keyboard stop that does not scroll`);
           }
           for (const pre of document.querySelectorAll('pre:not([tabindex="0"])')) {
             const style = getComputedStyle(pre);
             if (!pre.getClientRects().length || style.whiteSpace !== "pre") continue;
-            // Blocks whose lines wrap (the JSON) never need the room.
+            // Blocks whose lines wrap never need the room.
             if ([...pre.querySelectorAll("*")].some((element) => !/^(pre|nowrap)$/.test(getComputedStyle(element).whiteSpace))) continue;
             const room = pre.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
             const probe = document.createElement("div");
@@ -182,13 +187,28 @@ try {
               probe.append(line);
             }
             pre.append(probe);
-            const widest = Math.max(...[...probe.children].map((line) => line.getBoundingClientRect().width));
+            let widest = 0;
+            for (const line of probe.children) {
+              const width = line.getBoundingClientRect().width;
+              const characters = (line.textContent ?? "").length;
+              // A line in one monospace font is as wide as its characters
+              // rounded to whole pixels, where the browser rounds them.
+              const oneFont = [...line.querySelectorAll("*")].every((element) => getComputedStyle(element).fontFamily === style.fontFamily);
+              const rounded = oneFont && characters ? characters * Math.round(width / characters) : 0;
+              widest = Math.max(widest, width, rounded);
+            }
             probe.remove();
-            if (widest > room * 0.95) faults.push(`pre${pre.className ? `.${pre.className.split(" ").join(".")}` : ""} has under 5% spare room`);
+            if (widest > room * 0.95) faults.push(`${name(pre)} has under 5% spare room`);
+          }
+          for (const svg of document.querySelectorAll("svg.dg")) {
+            if (!svg.getClientRects().length) continue;
+            const scale = svg.getBoundingClientRect().width / /** @type {SVGSVGElement} */ (svg).viewBox.baseVal.width;
+            const smallest = Math.min(...[...svg.querySelectorAll("text")].map((text) => parseFloat(text.getAttribute("font-size") ?? "16") * scale));
+            if (smallest < 10.5) faults.push(`${name(svg)} draws text under 10.5 px`);
           }
           return faults;
         });
-        for (const fault of faults) found.set(fault, [...(found.get(fault) ?? []), width]);
+        for (const fault of new Set(faults)) found.set(fault, [...(found.get(fault) ?? []), width]);
       }
       for (const [fault, widths] of found) {
         /** @type {string[]} */
@@ -243,7 +263,9 @@ try {
 
 /**
  * Details axe does not see: every record field highlights in both views when
- * its legend entry has focus; decorative markers are not read aloud; and the
+ * its legend entry has focus; decorative markers are not read aloud; code
+ * blocks copy as their exact text; inline code never breaks inside a short
+ * word; bytes readable without the key are marked by more than color; and the
  * monospace face, shipped at 400 and 500 only, is never synthesized in bold.
  * @param {import("playwright").Page} page @param {string} path
  */
@@ -266,6 +288,40 @@ async function checkDetails(page, path) {
       if ((await region.ariaSnapshot()).includes("×")) problems.push(`${path}: a decorative "×" marker is exposed to assistive technology in ${selector}`);
     }
   }
+  // Code blocks wrap instead of scrolling; a copy is still the exact text,
+  // one line per line, blank lines included.
+  const garbled = await page.locator("pre:has(> code)").evaluateAll((blocks) =>
+    blocks.filter((block) => {
+      const expected = [...block.querySelectorAll(".ln")].map((line) => line.textContent).join("\n");
+      const range = document.createRange();
+      range.selectNodeContents(block);
+      const selection = /** @type {Selection} */ (getSelection());
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const copied = selection.toString().replace(/\n$/, "");
+      selection.removeAllRanges();
+      return !block.querySelector(".ln") || copied !== expected;
+    }).length,
+  );
+  if (garbled) problems.push(`${path}: ${garbled} code block(s) do not copy as their exact lines`);
+  // Inline code breaks between words, never inside a short one such as an
+  // option name (long paths and URLs may still break anywhere).
+  const broken = await page.locator(":not(pre) > code").evaluateAll((nodes) =>
+    nodes.flatMap((node) => {
+      if (getComputedStyle(node).whiteSpace === "nowrap") return [];
+      return [...node.childNodes]
+        .filter((child) => child.nodeType === Node.TEXT_NODE)
+        .flatMap((child) => (child.textContent ?? "").split(" "))
+        .filter((word) => word && word.length <= 24);
+    }),
+  );
+  if (broken.length) problems.push(`${path}: inline code can break inside ${broken.slice(0, 5).map((word) => `"${word}"`).join(", ")}`);
+  // What is readable without the key is marked by more than its color.
+  const colorOnly = await page.locator(".record .f.plain, .peek-code .r, .legend-key .sample").evaluateAll((nodes) =>
+    nodes.filter((node) => !getComputedStyle(node).textDecorationLine.includes("underline")).length,
+  );
+  if (path === "/" && colorOnly) problems.push(`${path}: ${colorOnly} readable-without-the-key mark(s) differ by color alone`);
+  if (path === "/" && !(await page.locator(".legend-key .sample").count())) problems.push(`${path}: the legend does not show the mark used for readable bytes`);
   const synthesized = await page.locator("code, kbd, pre").evaluateAll((nodes) =>
     nodes.filter((node) => {
       const style = getComputedStyle(node);
@@ -316,4 +372,4 @@ if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts and JSON copy clean; at 320/390/768/1024 px no overflow, every scroller reachable, no idle stops, no motion; at every width from 320 to 1600 px, with web and fallback fonts, no overflow, every scroller reachable and 5% spare room in code that does not scroll; keyboard pass clean at 360 and 1440 px`);
+console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts, code and JSON copy, inline code and readable-byte marks clean; no motion with reduced motion; record bytes on the first screen at 360x740, 375x667 and 390x844; at every width from 320 to 1920 px, with web and fallback fonts, no overflow, no idle or unreachable stops, 5% spare room in code that cannot wrap and diagram text of 10.5 px or more; keyboard pass clean at 360 and 1440 px`);

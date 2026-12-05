@@ -39,16 +39,18 @@ npm run check:types                # TypeScript checking of the build and test s
 npm run build
 npm run lint                       # ESLint and html-validate on dist/
 npm run test:links                 # every internal link, anchor and asset
-npm run test:e2e                   # statuses, headers, console, overflow, axe WCAG 2.2 AA, keyboard
+npm run test:e2e                   # statuses, headers, console, axe WCAG 2.2 AA, keyboard, every width 320-1920
 npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05 (*)
 npm run test:ignore                # Vercel builds whenever web/ changed since the last deployment
-node tests/screenshots.mjs http://localhost:4173 screenshots   # 360/768/1024/1440, both themes
+node tests/screenshots.mjs http://localhost:4173 screenshots   # 320 to 1920 px, both themes
 ```
 
-(*) One exception: the 404 page is `noindex` on purpose, so Lighthouse's
-"is-crawlable" audit fails there and its SEO score as computed is 63. The test
-requires that audit to fail, holds the other SEO audits to the gate, and prints
-both numbers.
+(*) Every page is audited. One exception: the 404 page is `noindex` on
+purpose, so Lighthouse's "is-crawlable" audit fails there and its SEO score as
+computed is 63. The test requires that audit to fail, holds the other SEO audits
+to the gate, and prints both numbers. Lighthouse cannot audit a response with
+a 404 status at all, so it audits the same page at `/404`, which is served with
+status 200; `test:e2e` checks that a missing page returns 404.
 
 ## Deployment
 

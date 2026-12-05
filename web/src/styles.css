@@ -405,10 +405,6 @@ pre {
     var(--panel);
 }
 
-pre code {
-  white-space: pre;
-}
-
 /* Tables -------------------------------------------------------------- */
 
 .table-scroll {
@@ -499,6 +495,32 @@ td:first-child {
   margin: 6px 0 28px;
 }
 
+/* Below 1024 px the peek comes straight after the headline, so a small
+   phone's first screen shows bytes of the record; the lede follows it. The
+   reading order stays headline, lede, peek. */
+@media (max-width: 1023px) {
+  .intro {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .intro-text {
+    display: contents;
+  }
+
+  .intro h1 {
+    order: 1;
+  }
+
+  .intro .peek {
+    order: 2;
+  }
+
+  .intro .lede {
+    order: 3;
+  }
+}
+
 @media (min-width: 1024px) {
   .intro {
     display: grid;
@@ -574,11 +596,10 @@ td:first-child {
   color: var(--ink-2);
 }
 
-.swatch {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  background: var(--signal);
+.legend-key .sample {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--signal);
   flex: none;
 }
 
@@ -643,6 +664,18 @@ td:first-child {
   color: var(--signal);
 }
 
+/* What can be read without the key is marked by more than its color: a dotted
+   underline, which also survives forced colors and monochrome screens. */
+.hex .f.plain,
+.json .f.plain,
+.peek-code .r,
+.legend-key .sample,
+.record-legend .plain b {
+  text-decoration: underline dotted 1px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+
 .json .f.secret {
   color: var(--ink);
 }
@@ -651,23 +684,25 @@ td:first-child {
   color: var(--ink);
 }
 
-/* JSON lines are blocks that keep their leading spaces; a wrapped line hangs
-   two characters past its indent. */
+/* Code blocks and the JSON panel wrap rather than scroll: one block per
+   line, the indent kept in the text (so a copy is exact), and a wrapped line
+   hanging two characters past its indent (the generated .ln.i<N> rules). */
+pre.code,
 pre.json {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.json .ln {
+pre.code .ln,
+pre.json .ln {
   display: block;
 }
 
-.json .i0 { padding-left: 2ch; text-indent: -2ch; }
-.json .i2 { padding-left: 4ch; text-indent: -4ch; }
-.json .i4 { padding-left: 6ch; text-indent: -6ch; }
-.json .i6 { padding-left: 8ch; text-indent: -8ch; }
-.json .i8 { padding-left: 10ch; text-indent: -10ch; }
-.json .i10 { padding-left: 12ch; text-indent: -12ch; }
+/* An empty line keeps its height. */
+pre.code .ln:empty::after {
+  content: "";
+  display: inline-block;
+}
 
 .hex .gap {
   color: var(--ink-2);
@@ -702,15 +737,17 @@ pre.json {
   }
 }
 
-@media (min-width: 1200px) {
-  /* Sixteen bytes per line at 12 px: the panel is never wider than about
-     600 px, which would leave a 13 px line almost no spare room. */
+/* Sixteen bytes per line, at 12 px, wherever the hex panel has the room:
+   from 1200 px beside the JSON, and from 660 to 819 px, where the record is
+   one column. The panel is never wider than about 600 px beside the JSON,
+   which would leave a 13 px line almost no spare room. */
+.record pre.hex-wide {
+  font-size: 12px;
+}
+
+@media (min-width: 660px) and (max-width: 819px), (min-width: 1200px) {
   .hex-wide {
     display: block;
-  }
-
-  .record pre.hex-wide {
-    font-size: 12px;
   }
 
   .hex-narrow {
@@ -867,7 +904,25 @@ pre.json {
 
 .dg-narrow {
   display: none;
-  max-width: 440px;
+  max-width: 410px;
+}
+
+/* From the narrow layout up to 1200 px, the drawing would be squeezed into
+   the body column (labels under 10 px): it takes the full width under its
+   heading instead, as on narrow screens. */
+@media (min-width: 901px) and (max-width: 1199px) {
+  .paths-section > .margin,
+  .paths-section > .body {
+    grid-column: 1 / -1;
+  }
+
+  .paths-section > .margin {
+    margin-bottom: 18px;
+  }
+
+  .paths-section > .margin p {
+    max-width: var(--measure);
+  }
 }
 
 .dg text {
@@ -1220,6 +1275,12 @@ pre.json {
   .record pre {
     font-size: 12.5px;
     padding: 12px;
+  }
+
+  /* 12 px, not 12.5: where a browser rounds each character to whole pixels,
+     12.5 px characters become 8 px wide and a line no longer fits. */
+  .record pre.hex {
+    font-size: 12px;
   }
 
   .record-legend {

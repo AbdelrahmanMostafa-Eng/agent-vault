@@ -327,8 +327,10 @@ function hexDump(width) {
       group.ascii.push(ascii);
     }
     flush();
-    const offset = `<span class="off">${rowStart.toString(16).padStart(6, "0")}</span>`;
-    rows.push({ html: `${offset}  ${hexParts.join(" ")}  ${asciiParts.join("")}`, ciphertext });
+    // The offset column (with its separator) is one element, so the narrowest
+    // layout can leave it out.
+    const offset = `<span class="off">${rowStart.toString(16).padStart(6, "0")}  </span>`;
+    rows.push({ html: `${offset}${hexParts.join(" ")}  ${asciiParts.join("")}`, ciphertext });
   }
   const first = rows.findIndex((row) => row.ciphertext);
   let last = first;
@@ -336,7 +338,7 @@ function hexDump(width) {
   const keep = 2;
   if (first >= 0 && last - first + 1 > 2 * keep + 1) {
     const hidden = last - first + 1 - 2 * keep;
-    const marker = `<span class="gap" data-f="payload">${" ".repeat(8)}${hidden} more lines of ciphertext (${hidden * width} bytes)</span>`;
+    const marker = `<span class="gap" data-f="payload"><span class="off">${" ".repeat(8)}</span>${hidden} more lines of ciphertext (${hidden * width} bytes)</span>`;
     rows.splice(first + keep, hidden, { html: marker, ciphertext: true });
   }
   return rows.map((row) => row.html).join("\n");

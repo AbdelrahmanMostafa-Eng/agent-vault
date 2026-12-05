@@ -140,6 +140,70 @@ try {
     await context.close();
   }
 
+  // Every width from 320 to 1600 px, with the web fonts and with fallback
+  // fonts: the page never scrolls sideways, whatever scrolls is a keyboard
+  // stop, and a code block that is not a keyboard stop (a hex dump, a short
+  // command) leaves 5% of its room spare, so a browser that rounds character
+  // widths differently (as CI's did) still fits it without scrolling.
+  for (const fonts of ["web fonts", "fallback fonts"]) {
+    const page = await browser.newPage({ viewport: { width: 320, height: 900 } });
+    if (fonts === "fallback fonts") await page.route("**/fonts/**", (route) => route.abort());
+    for (const path of PAGES) {
+      await page.setViewportSize({ width: 320, height: 900 });
+      await page.goto(base + path, { waitUntil: "networkidle" });
+      await page.evaluate(() => document.fonts.ready);
+      /** @type {Map<string, number[]>} */
+      const found = new Map();
+      for (let width = 320; width <= 1600; width += 1) {
+        await page.setViewportSize({ width, height: 900 });
+        const faults = await page.evaluate(() => {
+          /** @type {string[]} */
+          const faults = [];
+          const overflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+          if (overflow > 0) faults.push("the page scrolls sideways");
+          for (const element of document.querySelectorAll("body *")) {
+            const style = getComputedStyle(element);
+            const name = `${element.tagName.toLowerCase()}${element.className ? `.${String(element.className).split(" ").join(".")}` : ""}`;
+            const scrolls = /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth;
+            if (scrolls && element.getAttribute("tabindex") !== "0") faults.push(`${name} scrolls but is not a keyboard stop`);
+          }
+          for (const pre of document.querySelectorAll('pre:not([tabindex="0"])')) {
+            const style = getComputedStyle(pre);
+            if (!pre.getClientRects().length || style.whiteSpace !== "pre") continue;
+            // Blocks whose lines wrap (the JSON) never need the room.
+            if ([...pre.querySelectorAll("*")].some((element) => !/^(pre|nowrap)$/.test(getComputedStyle(element).whiteSpace))) continue;
+            const room = pre.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            const probe = document.createElement("div");
+            probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre;";
+            for (const html of pre.innerHTML.split("\n")) {
+              const line = document.createElement("div");
+              line.style.width = "max-content";
+              line.innerHTML = html;
+              probe.append(line);
+            }
+            pre.append(probe);
+            const widest = Math.max(...[...probe.children].map((line) => line.getBoundingClientRect().width));
+            probe.remove();
+            if (widest > room * 0.95) faults.push(`pre${pre.className ? `.${pre.className.split(" ").join(".")}` : ""} has under 5% spare room`);
+          }
+          return faults;
+        });
+        for (const fault of faults) found.set(fault, [...(found.get(fault) ?? []), width]);
+      }
+      for (const [fault, widths] of found) {
+        /** @type {string[]} */
+        const ranges = [];
+        for (const width of widths) {
+          const last = ranges.at(-1);
+          if (last && Number(last.split("-").at(-1)) === width - 1) ranges[ranges.length - 1] = `${last.split("-")[0]}-${width}`;
+          else ranges.push(String(width));
+        }
+        problems.push(`${path} (${fonts}): ${fault} at ${ranges.join(", ")} px`);
+      }
+    }
+    await page.close();
+  }
+
   for (const [width, theme] of /** @type {const} */ ([[1440, "light"], [360, "dark"]])) {
     const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme });
     for (const path of PAGES) {
@@ -252,4 +316,4 @@ if (problems.length) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts and JSON copy clean; at 320/390/768/1024 px no overflow, every scroller reachable, no idle stops, no motion; keyboard pass clean at 360 and 1440 px`);
+console.log(`${PAGES.length + 1} pages x 2 themes x 2 widths: statuses, headers, metadata, console, overflow and axe WCAG 2.2 AA all clean; record highlights, markers, fonts and JSON copy clean; at 320/390/768/1024 px no overflow, every scroller reachable, no idle stops, no motion; at every width from 320 to 1600 px, with web and fallback fonts, no overflow, every scroller reachable and 5% spare room in code that does not scroll; keyboard pass clean at 360 and 1440 px`);

@@ -679,27 +679,38 @@ pre.json {
   display: none;
 }
 
-/* Eight bytes per line still need a little room at the narrowest widths: the
-   dump never scrolls, down to 320 px. */
+/* Eight bytes per line still need a little room at the narrowest widths.
+   Below 380 px the offset column is left out (the panel head gives the
+   record's offset). Every hex line keeps at least 5% of its room spare at any
+   width, so a browser that rounds character widths differently still fits
+   it without scrolling; tests/smoke.mjs checks every width. */
 @media (max-width: 400px) {
   .record pre.hex-narrow {
     font-size: 12px;
     padding-left: 10px;
     padding-right: 10px;
   }
+
+  .record pre.hex-narrow .gap {
+    font-size: 12.5px;
+  }
 }
 
-@media (max-width: 340px) {
-  .record pre.hex-narrow {
-    font-size: 11px;
-    padding-left: 6px;
-    padding-right: 6px;
+@media (max-width: 379px) {
+  .record pre.hex-narrow .off {
+    display: none;
   }
 }
 
 @media (min-width: 1200px) {
+  /* Sixteen bytes per line at 12 px: the panel is never wider than about
+     600 px, which would leave a 13 px line almost no spare room. */
   .hex-wide {
     display: block;
+  }
+
+  .record pre.hex-wide {
+    font-size: 12px;
   }
 
   .hex-narrow {
@@ -1293,7 +1304,9 @@ pre.json {
   }
 }
 
-@media (max-width: 700px) {
+/* One column until the hex panel has room for a whole line of eight bytes
+   with its offset. */
+@media (max-width: 819px) {
   .record {
     grid-template-columns: minmax(0, 1fr);
   }

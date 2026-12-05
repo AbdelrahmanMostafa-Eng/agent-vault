@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Static website for Agent-Vault, generated from the repository's own files.",
   "engines": {
-    "node": ">=22.12"
+    "node": "22.x"
   },
   "scripts": {
     "sync": "node scripts/sync-content.mjs",
@@ -13,6 +13,9 @@
     "check:types": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint scripts tests && html-validate \"dist/**/*.html\"",
     "test:links": "node scripts/check-links.mjs dist",
+    "test:ignore": "node tests/ignore-command.mjs",
+    "test:serve": "node tests/serve.mjs",
+    "test:code": "node tests/code-blocks.mjs",
     "test:e2e": "node tests/smoke.mjs",
     "serve": "node scripts/serve.mjs dist",
     "test:lighthouse": "node tests/lighthouse.mjs",
@@ -27,9 +30,10 @@
     "@axe-core/playwright": "4.14.1",
     "@eslint/js": "10.0.1",
     "@types/node": "22.19.1",
+    "chrome-launcher": "1.2.3",
     "eslint": "10.16.0",
     "globals": "16.5.0",
-    "html-validate": "10.3.0",
+    "html-validate": "11.21.1",
     "lighthouse": "13.6.0",
     "playwright": "1.63.0",
     "typescript": "5.9.3"

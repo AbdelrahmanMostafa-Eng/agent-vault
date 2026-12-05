@@ -426,18 +426,24 @@ def _publish(
     # that `git add` would pick up; the next backup or writer removes it.
     # The directory is locked while in use, so a concurrent backup to the
     # same path does not mistake it for a killed one's leftovers.
-    workspace = make_locked_dir(fs.temporary_sibling(destination))
+    workspace = make_locked_dir(fs.temporary_sibling(destination), lock_required=False)
     try:
         temporary = workspace / destination.name
         _write_zip(temporary, snapshot, master, manifest, compression)
         fs.durable_step("backup.archive-written")
         verify_archive(temporary, manifest)
-        if not overwrite and os.path.lexists(destination):
-            raise LifecycleError(f"Backup archive already exists: {destination}")
-        fs.replace_durably(temporary, destination)
+        if overwrite:
+            fs.replace_durably(temporary, destination)
+        else:
+            # Never replaces: a backup to the same path that finished in the
+            # meantime keeps its archive.
+            try:
+                fs.publish_new(temporary, destination)
+            except FileExistsError as exc:
+                raise LifecycleError(f"Backup archive already exists: {destination}") from exc
         fs.durable_step("backup.published")
     finally:
-        discard_locked_dir(workspace)
+        discard_locked_dir(workspace, best_effort=True)
 
 
 def write_archive(
@@ -490,5 +496,10 @@ def write_internal_backup(paths: VaultPaths, master: bytes, reason: str) -> Path
         manifest = build_manifest(snapshot, master)
         write_archive(destination, snapshot, master, manifest, overwrite=False)
     finally:
-        fs.remove_tree(scratch)
+        # Best effort: the scratch copy is inside the vault directory, ignored
+        # by Git, and removed by the next writer.
+        try:
+            fs.remove_tree(scratch)
+        except OSError:
+            pass
     return destination

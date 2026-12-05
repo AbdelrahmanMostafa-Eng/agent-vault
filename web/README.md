@@ -13,7 +13,7 @@ The design brief is in [DESIGN.md](DESIGN.md).
 
 ## Build
 
-Node 22.12 or newer:
+Node 22 (22.12 or newer; the Vercel build and CI use Node 22):
 
 ```bash
 npm ci
@@ -39,10 +39,30 @@ npm run check:types                # TypeScript checking of the build and test s
 npm run build
 npm run lint                       # ESLint and html-validate on dist/
 npm run test:links                 # every internal link, anchor and asset
-npm run test:e2e                   # statuses, headers, console, overflow, axe WCAG 2.2 AA, keyboard
-npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05
-node tests/screenshots.mjs http://localhost:4173 screenshots   # 360/768/1024/1440, both themes
+npm run test:serve                 # the test server serves the current build, compressed as asked
+npm run test:code                  # code blocks: exact copy, blank lines, reader view, no short word broken
+npm run test:e2e                   # statuses, headers, compression, console, axe WCAG 2.2 AA, keyboard, every width 320-1920
+npm run test:lighthouse            # mobile Lighthouse >= 95 in all categories, LCP < 2 s, CLS < 0.05 (*)
+npm run test:ignore                # Vercel builds whenever web/ changed since the last deployment
+node tests/screenshots.mjs http://localhost:4173 screenshots   # 320 to 1920 px, both themes
 ```
+
+Without a URL, `test:e2e` and `test:lighthouse` start `scripts/serve.mjs`
+(also `npm run serve`, for the screenshots), which serves `dist/` as Vercel
+does: clean URLs, the headers in `vercel.json`, a 404 status for missing pages,
+and HTML, CSS, SVG, XML and text compressed with Brotli (or gzip). Give them the
+production URL to check the live site the same way.
+
+(*) Every page is audited three times. Performance and LCP come from the median
+run, as Lighthouse recommends for its run-to-run variance; the other scores and
+CLS come from the worst run. A run in which Lighthouse itself fails (for
+example `NO_NAVSTART`) is retried at most twice and reported; a page without an
+LCP or CLS value fails. One exception: the 404 page is `noindex` on
+purpose, so Lighthouse's "is-crawlable" audit fails there and its SEO score as
+computed is 63. The test requires that audit to fail, holds the other SEO audits
+to the gate, and prints both numbers. Lighthouse cannot audit a response with
+a 404 status at all, so it audits the same page at `/404`, which is served with
+status 200; `test:e2e` checks that a missing page returns 404.
 
 ## Deployment
 

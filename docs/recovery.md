@@ -13,7 +13,9 @@ be repaired by hand: the next command that changes the vault finishes or
 discards whatever the interrupted one left inside it. The one exception is an
 interrupted `backup`: its private, Git-ignored temporary directories next to
 the archive (they hold a copy of the key) are removed by the next backup to
-the same path once they are ten minutes old, or you can delete them.
+the same path once they are ten minutes old, or you can delete them. On a
+destination without file locks they are never removed automatically; see
+[Backup and restore](backup-and-restore.md).
 
 The test suite checks this by killing a real `agent-vault` process, and
 separately interrupting it with Ctrl+C, at every named step where a change
@@ -38,8 +40,9 @@ commands (`record`, `forget`, `migrate`, `rotate-key`, `restore --force`,
 `verify --repair`) take it alone. A command waits up to
 `AGENT_VAULT_LOCK_TIMEOUT` seconds (default 30), then fails with "Agent-Vault
 is busy". Reading commands never change memories or the database format. They
-may add a missing `.gitignore` and recover 1.0.0 leftovers described below,
-under the exclusive lock. And when a process was interrupted in the middle of a
+may add a missing `.gitignore` to the vault directory (under the shared lock)
+and to 1.0.0 restore leftovers next to it, and recover the 1.0.0 leftovers
+described below under the exclusive lock. And when a process was interrupted in the middle of a
 transaction, SQLite itself rolls the transaction back (or, for a 1.0.0 vault in
 WAL mode, folds committed changes into the database file) the next time any
 command opens the database, a reader included: that changes the file's bytes,
@@ -102,7 +105,7 @@ memory fails to decrypt.
 
 ## Leftovers from Agent-Vault 1.0.0
 
-Agent-Vault 1.0.0 could leave two kinds of debris when interrupted, and could
+Agent-Vault 1.0.0 could leave three kinds of debris when interrupted, and could
 make it worse when the next command ran at the wrong moment.
 
 **`.agentvault/.rotation-*` directories** (interrupted `rotate-key`). They are
@@ -140,6 +143,15 @@ after installing the new vault and before deleting the old one). They hold an
 older database and key. Every command makes them Git-ignored, `status` lists
 them, and `verify --repair` moves them into `.agentvault/backups/`, where they
 are kept until you delete them.
+
+**Files beside a backup archive** (interrupted `backup`). 1.0.0 wrote its
+temporary archive as `.<archive name>.<32 hex digits>.tmp` and the database and
+key to an `agent-vault-backup-<8 characters>` folder, both beside the archive.
+Both can hold the key, and Git does not ignore them. The next backup to the
+same archive deletes the temporary archive once it is ten minutes old. The
+folder's name does not say which archive it was for, so it is never deleted:
+a backup into the same folder reports it as a warning. Delete it yourself when
+no 1.0.0 backup is running.
 
 1.0.0 also had a defect where `rotate-key` kept the search tokens computed with
 the old key, so `fetch --kind` and `fetch --tag` returned nothing afterwards.

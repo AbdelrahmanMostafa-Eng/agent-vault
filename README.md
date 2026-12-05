@@ -7,6 +7,8 @@ memories with `agent-vault record` and read the whole state back as one JSON
 document with `agent-vault fetch`, so a new session can start from what earlier
 sessions learned. There is no server, account or network access.
 
+Website and documentation: <https://agent-vault-kappa.vercel.app>
+
 ```bash
 agent-vault init . --name "Checkout Service"
 agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
@@ -74,8 +76,10 @@ upgrade it or change its memories; the first write (or `agent-vault migrate`) up
 internal format after writing a verified backup to `.agentvault/backups/`.
 Agent-Vault 1.0.0 cannot open an upgraded vault, so upgrade every agent that
 shares it. Leftovers from interrupted 1.0.0 commands are recovered
-automatically or with `agent-vault verify --repair`. See the
-[changelog](CHANGELOG.md).
+automatically or with `agent-vault verify --repair`, except the working folder
+of an interrupted 1.0.0 backup (`agent-vault-backup-*`, beside the archive),
+which `backup` reports for you to delete. See [Recovery](docs/recovery.md) and
+the [changelog](CHANGELOG.md).
 
 1.0.0 did not stop Git from committing `.agentvault/`. Check with
 `git log --all --oneline -- .agentvault`; if anything is listed, follow

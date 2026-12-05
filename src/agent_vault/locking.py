@@ -39,6 +39,7 @@ _OPEN_FLAGS = (
     | getattr(os, "O_CLOEXEC", 0)
 )
 _READ_FLAGS = (_OPEN_FLAGS & ~(os.O_RDWR | os.O_CREAT)) | os.O_RDONLY
+_EXISTING_FLAGS = _OPEN_FLAGS & ~os.O_CREAT
 
 
 def lock_timeout() -> float:
@@ -134,11 +135,21 @@ else:  # pragma: posix-only
 class VaultLock:
     """Inter-process shared/exclusive lock for one vault directory."""
 
-    def __init__(self, storage: Path, *, exclusive: bool, timeout: float | None = None) -> None:
+    def __init__(
+        self,
+        storage: Path,
+        *,
+        exclusive: bool,
+        timeout: float | None = None,
+        create: bool = True,
+    ) -> None:
         self.storage = storage
         self.path = storage / LOCK_FILENAME
         self.exclusive = exclusive
         self.timeout = lock_timeout() if timeout is None else timeout
+        # create=False: only lock a lock file that exists (cleanup must never
+        # create one inside a directory its owner is deleting).
+        self.create = create
         self._fd: int | None = None
 
     def __enter__(self) -> VaultLock:
@@ -160,7 +171,7 @@ class VaultLock:
     def _open(self) -> int:
         reject_link(self.path, "Agent-Vault operation lock")
         try:
-            fd = os.open(self.path, _OPEN_FLAGS, 0o600)
+            fd = os.open(self.path, _OPEN_FLAGS if self.create else _EXISTING_FLAGS, 0o600)
         except FileNotFoundError as exc:
             raise RepositoryError("Agent-Vault repository is not initialized") from exc
         except OSError as exc:

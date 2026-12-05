@@ -180,7 +180,11 @@ jobs:
         run: |
           python ../scripts/generate_cli_reference.py --check
           python scripts/capture_record.py --check
+          node scripts/render-images.mjs --check
           npm run sync -- --check
+
+      - name: Vercel skips a build only when web/ is unchanged
+        run: npm run test:ignore
 
       - name: Type-check site scripts
         run: npm run check:types
@@ -194,8 +198,21 @@ jobs:
       - name: Check links
         run: npm run test:links
 
+      # Links into the repository point at main, and canonical links at the
+      # production site: both resolve once a change is merged, so the external
+      # check runs on main.
+      - name: Check external links
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: node scripts/check-links.mjs dist --external
+
       - name: Install Chromium for Playwright
         run: npx playwright install --with-deps chromium
+
+      - name: Test server serves the current build
+        run: npm run test:serve
+
+      - name: Code blocks copy exactly and keep short words whole
+        run: npm run test:code
 
       - name: Smoke, accessibility and keyboard tests
         run: npm run test:e2e

@@ -63,6 +63,20 @@ the database and key together from one archive.
 Vault files must be real files inside `.agentvault`. Replace the link with the
 file it points to.
 
+### Vault on read-only storage
+
+> `This vault has no lock file and one cannot be created here (...)`
+>
+> `The Agent-Vault database cannot be opened from storage that is read-only for you. (...)`
+
+The vault is on a read-only disk or mount, and it has no lock file yet, or
+SQLite cannot open it read-only because it uses SQLite's write-ahead log: it is
+still in the Agent-Vault 1.0.0 format, or an Agent-Vault 1.0.0 command opened
+it (1.0.0 switches every vault it opens to that mode, even one it then refuses).
+Some such vaults can be read there, others cannot. Open it once where it is
+writable (any command creates the lock file; the first write upgrades the format
+and switches the journal back), or work on a writable copy.
+
 ## Concurrency
 
 ### Vault busy
@@ -114,7 +128,8 @@ copy of `.agentvault`, and restore from a verified backup.
 
 The vault was written by a newer Agent-Vault. Agent-Vault 1.0.0 reports
 `Database schema version 2.0 is newer than this release` for a vault that 1.1
-has upgraded; upgrade every agent that uses the vault.
+has upgraded (its `verify` reports `Unsupported database schema version: 2.0`);
+upgrade every agent that uses the vault.
 
 ## Backup and restore
 
@@ -122,9 +137,13 @@ has upgraded; upgrade every agent that uses the vault.
 
 > `Refusing to write a backup inside an Agent-Vault directory (...)`
 
-The destination is inside a `.agentvault` directory. A backup there could
-replace the key or database and would be lost with the vault. Choose a path
-outside every vault.
+The destination is inside a `.agentvault` directory (or one an interrupted
+command left beside it: `.agentvault.tmp-*`, `.agentvault.previous-*`,
+`.agentvault.restore-*`), inside another vault
+directory seen under another name (a bind mount or share), or it is named like
+a vault file (`context.db`, `context.key`, ..., in any letter case) in a folder
+that holds a database and a key. A backup there could replace the key or
+database and would be lost with the vault. Choose a path outside every vault.
 
 ### Backup destination has other hard links
 
@@ -155,10 +174,19 @@ vault is kept in `.agentvault/backups/`.
 >
 > `Backup archive is invalid or damaged`
 >
-> `Backup archive content does not match its manifest`
+> `Backup manifest does not match staged repository content`
 
 The file is not an intact Agent-Vault archive. Nothing was extracted into the
 project.
+
+### Backup failed its own check
+
+> `Backup archive content does not match its manifest`
+
+`backup` reads every archive back with the checks `restore` applies before
+publishing it, and the archive it had just written did not pass (for example
+after a disk error). Nothing was published at the destination. Check the disk,
+then run `backup` again.
 
 ### Database too large to back up
 
@@ -171,10 +199,16 @@ writing an archive that `restore` would reject.
 
 ### Text is not UTF-8
 
+> `stdin content must be valid UTF-8`
+
+> `content file must be valid UTF-8`
+
 > `content is not valid Unicode text (it contains lone surrogate code points, usually from bytes that are not UTF-8); check the input encoding`
 
-The text came from bytes that are not UTF-8. Convert the input to UTF-8, or
-pass it with `--file`, which reports exactly that.
+The text came from bytes that are not UTF-8. Convert the input to UTF-8.
+`--stdin` and `--file` read bytes and report the first two messages; text
+given as an argument has already been decoded by the shell and Python, so
+bytes that are not UTF-8 show up as the third.
 
 ### Control characters
 

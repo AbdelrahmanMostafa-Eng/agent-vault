@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -48,12 +49,15 @@ class AgentVaultArgumentParser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+_ASCII_INTEGER = re.compile(r"[+-]?[0-9]+")
+
+
 def _integer(minimum: int, name: str):  # type: ignore[no-untyped-def]
     def parse(value: str) -> int:
-        try:
-            number = int(value, 10)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"{name} must be an integer") from exc
+        # ASCII digits only: int() also accepts other scripts' digits and "1_0".
+        if not _ASCII_INTEGER.fullmatch(value.strip()):
+            raise argparse.ArgumentTypeError(f"{name} must be an integer")
+        number = int(value, 10)
         if number < minimum or number > MAX_PAGE_VALUE:
             raise argparse.ArgumentTypeError(
                 f"{name} must be between {minimum} and {MAX_PAGE_VALUE}"

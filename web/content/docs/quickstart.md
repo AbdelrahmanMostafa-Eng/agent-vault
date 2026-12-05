@@ -58,10 +58,13 @@ while the command runs. For anything sensitive, pass it on standard input or in
 a file:
 
 ```bash
-printf '%s\n' 'The recovery contact is the on-call owner.' |
+printf '%s' 'The recovery contact is the on-call owner.' |
   agent-vault record --stdin --kind fact --sensitivity private
 agent-vault record --file note.txt --kind note --sensitivity secret
 ```
+
+Text read with `--stdin` or `--file` is stored as it is, including a final
+newline; `printf '%s'` adds none.
 
 Kinds are `decision`, `fact`, `constraint`, `todo` and `note`. Tags are stored
 in lower case; up to 32 per memory. The sensitivity label is stored inside the

@@ -13,6 +13,7 @@ everywhere:
 
 from __future__ import annotations
 
+import errno
 import os
 import secrets
 import shutil
@@ -226,6 +227,34 @@ def replace_durably(source: Path, destination: Path) -> None:
     fsync_dir(destination.parent)
 
 
+def publish_new(source: Path, destination: Path) -> None:
+    """Move ``source`` to ``destination``, raising FileExistsError rather than replacing.
+
+    The check and the move are one step: a file that appears at
+    ``destination`` at the last moment is kept. Where hard links fail, the
+    check and the move are separate steps, as in 1.0.0, and such a file can
+    be replaced.
+    """
+    if sys.platform == "win32":  # pragma: windows-only
+        os.rename(source, destination)  # never replaces an existing file on Windows
+    else:  # pragma: posix-only
+        try:
+            os.link(source, destination)
+        except FileExistsError:
+            raise
+        except OSError as exc:
+            # No hard links here, whatever the error says: FAT and exFAT give
+            # EPERM, FUSE file systems without link() ENOSYS, shares others.
+            if os.path.lexists(destination):
+                raise FileExistsError(errno.EEXIST, "File exists", str(destination)) from exc
+            os.rename(source, destination)
+        else:
+            fsync_dir(destination.parent)
+            durable_step("publish.linked")
+            os.unlink(source)
+    fsync_dir(destination.parent)
+
+
 def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     """Read a small owner-only file without following links.
 
@@ -263,8 +292,26 @@ def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     return data
 
 
+# Deeper trees are never created by Agent-Vault; refusing them keeps a planted
+# tree from exhausting the recursion limit or the open-file limit.
+MAX_TREE_DEPTH = 64
+_DIRECTORY_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+
+
 def remove_tree(path: Path) -> None:
-    """Delete a directory tree without following links inside it.
+    """Delete a directory tree without ever following a link.
+
+    Cleanup can run in folders other accounts can write to (a backup
+    destination such as /tmp), where an entry can be replaced by a link while
+    the tree is being deleted. On POSIX every step therefore goes through an
+    open directory descriptor: each directory is opened relative to its
+    parent with ``O_NOFOLLOW``, and its entries are deleted inside it, so a
+    swapped-in link is refused or removed, never followed.
 
     Each directory's ``.gitignore`` is deleted last, so an interruption never
     leaves a key, an archive or a database copy in a directory that Git has
@@ -273,11 +320,54 @@ def remove_tree(path: Path) -> None:
     if is_link(path) or not path.is_dir():
         path.unlink()
         return
-    for entry in sorted(path.iterdir(), key=lambda entry: entry.name == GITIGNORE_NAME):
-        if entry.is_dir() and not is_link(entry):
-            remove_tree(entry)
-        else:
-            entry.unlink()
+    if sys.platform == "win32":  # pragma: windows-only
+        _remove_tree_by_path(path, 0)
+    else:  # pragma: posix-only
+        _remove_tree_below(path)
+
+
+def _remove_tree_below(path: Path) -> None:  # pragma: posix-only
+    parent = os.open(path.parent, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+    try:
+        _remove_tree_at(parent, path.name, 0)
+    finally:
+        os.close(parent)
+
+
+def _remove_tree_at(parent: int, name: str, depth: int) -> None:  # pragma: posix-only
+    if depth > MAX_TREE_DEPTH:
+        raise OSError(errno.ELOOP, "directory tree too deep to remove", name)
+    directory = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        with os.scandir(directory) as entries:
+            listed = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+        for child, is_directory in sorted(listed, key=lambda item: item[0] == GITIGNORE_NAME):
+            if is_directory:
+                _remove_tree_at(directory, child, depth + 1)
+            else:
+                os.unlink(child, dir_fd=directory)
+    finally:
+        os.close(directory)
+    os.rmdir(name, dir_fd=parent)
+
+
+def _remove_tree_by_path(path: Path, depth: int) -> None:  # pragma: windows-only
+    # Windows has no descriptor-relative deletion. Instead each directory is
+    # opened itself (never a link's target) and held, without delete sharing,
+    # while its entries are removed by path: neither it nor any directory above
+    # it in the tree can be renamed or swapped for a junction meanwhile. An
+    # entry that is a link or a file is removed itself, never entered.
+    if depth > MAX_TREE_DEPTH:
+        raise OSError(errno.ELOOP, "directory tree too deep to remove", str(path))
+    handle = _winsec.hold_directory(path)
+    if handle is None:
+        path.unlink()
+        return
+    try:
+        for entry in sorted(path.iterdir(), key=lambda entry: entry.name == GITIGNORE_NAME):
+            _remove_tree_by_path(entry, depth + 1)
+    finally:
+        _winsec.release_handle(handle)
     path.rmdir()
 
 

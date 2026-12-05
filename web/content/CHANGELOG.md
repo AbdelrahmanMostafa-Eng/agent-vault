@@ -16,8 +16,11 @@ moves to `2.0`; see "Upgrading" below.
   internal schema 2.0 in one transaction, after writing a verified backup to
   `.agentvault/backups/pre-migration-<1.0 or 1.1>-<time>.zip`.
 - Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
-  2.0 is newer than this release"). Upgrade every agent that shares a vault,
-  and stop 1.0.0 agents before upgrading: 1.0.0 readers do not take the lock.
+  2.0 is newer than this release"; its `verify` says "Unsupported database
+  schema version: 2.0"). Upgrade every agent that shares a vault, and stop
+  1.0.0 agents before upgrading: 1.0.0 readers do not take the lock. A 1.0.0
+  command that refuses an upgraded vault still switches its database to
+  SQLite's write-ahead log; the next 1.1 write switches it back.
 - If 1.0.0 was ever used in a Git repository, check whether the vault was
   committed (`git log --all --oneline -- .agentvault`). If it was, the key and
   the memories in those commits are readable by anyone with the history;
@@ -111,9 +114,10 @@ These were found by independent reviews of the new code before release.
   automatic backup left in `backups/` (it holds the key).
 - Ctrl+C while a backup archive is being written is reported as an interrupt;
   its message no longer claims that nothing changed.
-- Reading works on a read-only file system, using a read-only lock file. A vault
-  that has no lock file yet (the oldest 1.0.0 vaults) is refused there with a
-  message saying how to read it, because reading without the lock is not safe.
+- Reading works on a read-only file system for vaults in the current format,
+  using a read-only lock file. A vault without a lock file yet, or a
+  1.0.0-format vault that SQLite cannot open read-only, is refused there with a
+  message saying to open it once where it is writable.
 - Error messages escape newlines and tabs, and suggested repair commands quote
   the path.
 - A `..` after a symlink no longer skips the check of who owns that symlink.
@@ -136,12 +140,61 @@ These were found by independent reviews of the new code before release.
   up before it is upgraded; the stale index is reported as a warning.
 - Deleting a temporary directory removes its `.gitignore` last, so an
   interruption never leaves a key or a database copy visible to Git.
-- A folder that holds another vault's database and key is refused as a backup
-  destination whatever it is called (a bind mount or network share).
+- A backup can no longer replace another vault's database or key reached
+  under another name (a bind mount or network share).
 - Two backups to the same path no longer remove each other's working
   directories: directories in use are locked, and only stale, unlocked ones
   are removed.
 - Timestamps must use ASCII digits.
+- Deleting temporary directories never follows a link, even one that appears
+  while the deletion runs, and very deep trees are refused instead of crashing
+  the command.
+- A backup whose working directory could not be removed afterwards (or whose
+  destination does not support file locks) is no longer reported as failed.
+- The backup destination check no longer refuses ordinary folders, such as one
+  holding an extracted backup; it refuses replacing a vault file instead.
+- `status`, `init` and `restore` also make 1.0.0 restore leftovers Git-ignored.
+- `--limit` and `--offset` accept ASCII digits only.
+- On Windows, deleting a temporary directory holds each directory open while it
+  is emptied, so a junction swapped in meanwhile is never entered (Linux and
+  macOS already used open directory descriptors).
+- Backup cleanup removes only the exact names a backup creates; before, a
+  folder of yours with a similar name next to the archive could be deleted.
+- Vault file names are refused as backup destinations in any letter case, and
+  nothing is written inside another vault directory seen under another name.
+- Two backups to the same new path no longer replace each other's archive
+  without `--force`, on file systems with hard links (elsewhere the check and
+  the move are still separate steps).
+- A backup working directory whose lock is busy is never used unlocked.
+- A folder beside the archive with a backup workspace's name that you cannot
+  open (another account's, in a shared folder) no longer makes `backup` fail,
+  and a forced backup no longer refuses an archive whose temporary hard link
+  another backup removes while it checks.
+- A refused backup (for example, of a folder that is not a vault) no longer
+  creates the destination's folders first, as in 1.0.0.
+- `backup` removes the temporary archive an interrupted 1.0.0 backup left
+  beside the archive (once it is ten minutes old) and warns about the
+  `agent-vault-backup-*` working folder it left, which can hold the key.
+- `restore --force` is reported as done when it is done, even if removing its
+  staging copy fails afterwards; a cleanup error no longer hides why a restore
+  failed; a migration with a verified backup is not failed by a cleanup error.
+  Leftovers are inside the vault directory and the next writer removes them.
+- Search tokens are computed with the `cryptography` package's HMAC (same
+  values as before).
+- Windows: a vault or a backup destination on a network share
+  (`\\server\share\...`) failed with "unavailable or corrupted"; SQLite
+  refused the server name in the database URI.
+- A vault that a 1.0.0 command had opened (and switched to SQLite's
+  write-ahead log before refusing it) could no longer be read from read-only
+  storage, and no later write switched it back. The next write now does.
+- On Windows and macOS, `backup` finds what an interrupted backup to the same
+  file left even when the path was typed in another letter case (it holds the
+  key), and a forced backup no longer refuses the archive because of such a
+  leftover's hard link.
+- A backup may be named `.agentvault.zip` or written to a folder such as
+  `.agentvault.old`, as in 1.0.0; only `.agentvault` and the folders an
+  interrupted command leaves beside it (`.agentvault.tmp-*`,
+  `.agentvault.previous-*`, `.agentvault.restore-*`) are refused.
 
 ### Added
 
@@ -181,7 +234,7 @@ These were found by independent reviews of the new code before release.
 
 ## [1.0.0] - 2026-09-09
 
-Agent-Vault is promoted from alpha to a production-ready local component. The public JSON envelope remains compatible at version `1.0`; the internal SQLite schema is version `1.1`.
+This release promoted Agent-Vault from alpha and described it as a production-ready local component. It was not: 1.1.0 fixes serious defects found in it since, among them commands that could replace the database with an incomplete copy during or after a key rotation, and vault keys that `git add` could commit. The public JSON envelope remains compatible at version `1.0`; the internal SQLite schema is version `1.1`.
 
 ### Added
 

@@ -32,14 +32,14 @@ try {
         await route.continue();
       });
       await page.addInitScript(() => {
-        window.__shift = 0;
+        /** @type {any} */ (window).__shift = 0;
         new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) window.__shift += /** @type {any} */ (entry).value;
+          for (const entry of list.getEntries()) /** @type {any} */ (window).__shift += /** @type {any} */ (entry).value;
         }).observe({ type: "layout-shift", buffered: true });
       });
       await page.goto(`http://localhost:${PORT}${path}`);
       await page.waitForTimeout(2200);
-      const shift = await page.evaluate(() => window.__shift);
+      const shift = await page.evaluate(() => /** @type {any} */ (window).__shift);
       if (shift > 0.001) failures.push(`${path} at ${width} px: layout shift ${shift.toFixed(3)} when the fonts arrive`);
       await page.close();
     }

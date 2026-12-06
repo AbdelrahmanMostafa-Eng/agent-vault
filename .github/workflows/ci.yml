@@ -214,6 +214,9 @@ jobs:
       - name: Code blocks copy exactly and keep short words whole
         run: npm run test:code
 
+      - name: Nothing moves when the fonts arrive late
+        run: npm run test:fonts
+
       - name: Smoke, accessibility and keyboard tests
         run: npm run test:e2e
 

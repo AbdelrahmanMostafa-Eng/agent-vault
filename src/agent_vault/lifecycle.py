@@ -35,9 +35,9 @@ from .archive import (
 )
 from .crypto import derive_keys, generate_key, index_token, load_key, search_token
 from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
-from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
+from .gitguard import exposed_to_git, tracked_vault_files, tracked_warning
 from .legacy import recover_restore
-from .locking import VaultLock
+from .locking import LOCK_FILENAME, VaultLock
 from .output import shell_command
 from .validation import (
     canonical_sort_key,
@@ -50,10 +50,14 @@ from .validation import (
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
+    LEGACY_PREVIOUS_PREFIX,
+    LEGACY_RESTORE_PREFIX,
     PENDING_KEY_FILENAME,
+    ROOT_TEMP_PREFIX,
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
     STALE_AFTER_SECONDS,
+    STORAGE_DIRNAME,
     Session,
     VaultPaths,
     _session,
@@ -65,6 +69,7 @@ from .vault import (
     display_id,
     encode_payload,
     finalize_pending_key,
+    ignore_legacy_restore_leftovers,
     insert_tags,
     install_root_temp_dir,
     legacy_restore_leftovers,
@@ -111,7 +116,7 @@ def _mode(path: Path) -> str:
 
 def _git_warnings(root: Path) -> tuple[list[str], list[str]]:
     tracked = tracked_vault_files(root) or []
-    warnings = [TRACKED_WARNING.format(files=", ".join(tracked[:5]))] if tracked else []
+    warnings = [tracked_warning(tracked)] if tracked else []
     return tracked, warnings
 
 
@@ -220,6 +225,10 @@ def status(root: Path) -> dict[str, Any]:
     }
     if result["interrupted_restore"]:
         result["repair"] = shell_command("agent-vault", "verify", "--repair", str(paths.root))
+        try:
+            ignore_legacy_restore_leftovers(paths.root)  # they hold a key
+        except (AgentVaultError, OSError):
+            pass
     if not paths.storage.exists() and not fs.is_link(paths.storage):
         return result
     if fs.is_link(paths.storage) or not paths.storage.is_dir():
@@ -409,11 +418,49 @@ def _refuse_vault_destination(part: str) -> LifecycleError:
     )
 
 
+# Compared case-insensitively: on a case-insensitive file system (macOS, Windows,
+# most network shares) "Context.Key" is the vault's key.
+_VAULT_FILE_NAMES = frozenset(
+    name.casefold()
+    for name in (
+        {DATABASE_FILENAME, KEY_FILENAME, PENDING_KEY_FILENAME, LOCK_FILENAME}
+        | {f"{DATABASE_FILENAME}{suffix}" for suffix in SIDECAR_SUFFIXES}
+    )
+)
+
+
+# The folders that hold a vault's key and database: `.agentvault` itself and
+# the ones an interrupted init, restore or 1.0.0 restore leaves beside it. Other
+# names that merely start with ".agentvault" (an archive called
+# `.agentvault.zip`, say) are ordinary names.
+_VAULT_FOLDER_PREFIXES = tuple(
+    prefix.casefold()
+    for prefix in (ROOT_TEMP_PREFIX, LEGACY_PREVIOUS_PREFIX, LEGACY_RESTORE_PREFIX)
+)
+
+# Windows and macOS (by default) find a file under any letter case, so a
+# backup typed as `vault.zip` must also find what one to `Vault.zip` left.
+NAMES_IGNORE_CASE = fs.IS_WINDOWS or fs.IS_DARWIN
+
+
+def _own_names(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE if NAMES_IGNORE_CASE else 0)
+
+
 def _looks_like_vault(directory: Path) -> bool:
     has_key = any(
         os.path.lexists(directory / name) for name in (KEY_FILENAME, PENDING_KEY_FILENAME)
     )
     return has_key and os.path.lexists(directory / DATABASE_FILENAME)
+
+
+def _is_vault_directory(directory: Path) -> bool:
+    """A vault's own directory under any name: its database, its key and its lock file.
+
+    An extracted backup holds a database and a key but no lock file, so a new
+    archive may still be written beside it.
+    """
+    return _looks_like_vault(directory) and os.path.lexists(directory / LOCK_FILENAME)
 
 
 def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
@@ -424,20 +471,22 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     for spelling in (absolute, resolved):
         for part in spelling.parts:
             folded = part.casefold()
-            if folded == ".agentvault" or folded.startswith(".agentvault."):
+            if folded == STORAGE_DIRNAME or folded.startswith(_VAULT_FOLDER_PREFIXES):
                 raise _refuse_vault_destination(part)
+    # Another project's vault can be reached under any name (a bind mount, a
+    # network share): refuse anything inside a directory that is a vault, and
+    # never replace a database, key or lock file in a folder that holds a
+    # database and a key (an extracted backup, say). Writing a new archive
+    # beside an extracted backup replaces nothing and stays allowed.
     for ancestor in (resolved.parent, *resolved.parent.parents):
         if ancestor.exists() and fs.same_file(ancestor, paths.storage):
             raise _refuse_vault_destination(ancestor.name)
-    # Another project's vault can be reached under any name (a bind mount, a
-    # network share), so a folder that holds a vault's database and key is
-    # refused as well.
-    for ancestor in (resolved.parent, *resolved.parent.parents):
-        if _looks_like_vault(ancestor):
+        if _is_vault_directory(ancestor):
             raise _refuse_vault_destination(ancestor.name or str(ancestor))
+    if resolved.name.casefold() in _VAULT_FILE_NAMES and _looks_like_vault(resolved.parent):
+        raise _refuse_vault_destination(resolved.parent.name or str(resolved.parent))
     if os.path.lexists(resolved):
-        info = os.stat(resolved)
-        if info.st_nlink > 1:
+        if _has_other_links(resolved):
             raise LifecycleError(
                 "Refusing to replace a backup destination that has other hard links; one of "
                 "them could be a vault file"
@@ -448,43 +497,126 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     return resolved
 
 
+def _has_other_links(destination: Path) -> bool:
+    """Return whether ``destination`` has hard links besides its name and the tool's own."""
+    if os.stat(destination).st_nlink <= 1:
+        return False
+    # Count the tool's own links first and look at the file again afterwards:
+    # a backup that removes its temporary link in between lowers both numbers
+    # instead of only the second.
+    own = _links_in_own_workspaces(destination)
+    return os.stat(destination).st_nlink - own > 1
+
+
+def _links_in_own_workspaces(destination: Path) -> int:
+    """Count the destination's names inside this destination's own backup workspaces.
+
+    A backup killed after publishing its archive, before removing the
+    temporary name, leaves the archive with a second link in its workspace
+    (``.<name>.<hex>.tmp/<name>``). That link is the tool's own, not a vault
+    file's; any other link still counts.
+    """
+    pattern = _own_names(rf"\.{re.escape(destination.name)}\.[0-9a-f]{{16}}\.tmp")
+    count = 0
+    try:
+        entries = list(destination.parent.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        if not pattern.fullmatch(entry.name):
+            continue
+        # A folder of that name that this user cannot search (another
+        # account's, in a shared folder) holds none of this backup's links.
+        try:
+            if fs.is_link(entry) or not entry.is_dir():
+                continue
+            candidate = entry / destination.name
+            if fs.is_link(candidate) or not candidate.is_file():
+                continue
+            if fs.same_file(candidate, destination):
+                count += 1
+        except OSError:
+            continue
+    return count
+
+
 def _remove_stale_backup_temporaries(destination: Path) -> None:
     """Delete what a killed backup to the same destination left behind.
 
     A temporary archive contains the key, so it must not linger. Only names
-    that this module creates for this destination are considered, and only
-    when they are ten minutes old and no running backup holds their lock.
+    that a backup to this destination creates are considered, and only when
+    they are ten minutes old and no running backup holds their lock: this
+    release's workspace and snapshot folders, a temporary archive file from a
+    development build (16 hex digits) and 1.0.0's temporary archive file
+    (32 hex digits; 1.0.0 took no lock, so its age alone decides).
     """
-    pattern = re.compile(
-        rf"\.{re.escape(destination.name)}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[A-Za-z0-9_]+)"
-    )
+    name = re.escape(destination.name)
+    folders = _own_names(rf"\.{name}\.(?:[0-9a-f]{{16}}\.tmp|snapshot-[0-9a-f]{{32}})")
+    files = _own_names(rf"\.{name}\.(?:[0-9a-f]{{16}}|[0-9a-f]{{32}})\.tmp")
     for entry in destination.parent.iterdir():
-        if not pattern.fullmatch(entry.name) or fs.is_link(entry):
-            continue
         try:
-            if entry.is_dir():
+            if fs.is_link(entry):
+                continue
+            if folders.fullmatch(entry.name) and entry.is_dir():
                 remove_if_abandoned(entry)
-            elif time.time() - entry.lstat().st_mtime >= STALE_AFTER_SECONDS:
-                entry.unlink()  # a temporary archive file written by an earlier release
+            elif files.fullmatch(entry.name) and entry.is_file() and _is_stale(entry):
+                entry.unlink()
         except (OSError, AgentVaultError):
             continue
+
+
+def _is_stale(path: Path) -> bool:
+    return time.time() - path.lstat().st_mtime >= STALE_AFTER_SECONDS
+
+
+_LEGACY_BACKUP_FOLDER = re.compile(r"agent-vault-backup-[a-z0-9_]{8}")
+
+
+def _legacy_backup_folders(folder: Path) -> list[Path]:
+    """Find the working folders that interrupted 1.0.0 backups left in ``folder``.
+
+    1.0.0 wrote the database and key to ``agent-vault-backup-<8 characters>``
+    beside the archive. The name does not say which archive it was for, so
+    these are reported, not deleted.
+    """
+    found = []
+    try:
+        entries = sorted(folder.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if not _LEGACY_BACKUP_FOLDER.fullmatch(entry.name):
+            continue
+        try:
+            if fs.is_link(entry) or not entry.is_dir() or not _is_stale(entry):
+                continue
+            if any(os.path.lexists(entry / item) for item in (DATABASE_FILENAME, KEY_FILENAME)):
+                found.append(entry)
+        except OSError:
+            continue
+    return found
 
 
 def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
     """Create a verified backup archive containing the database and its key."""
     paths = vault_paths(root)
     destination = check_backup_destination(archive, paths)
+    # What a killed backup to this path left holds the key: remove it first,
+    # even if this backup then refuses to replace the archive.
+    if destination.parent.is_dir():
+        _remove_stale_backup_temporaries(destination)
     if os.path.lexists(destination) and not overwrite:
         raise LifecycleError(f"Backup archive already exists: {destination}")
-    try:
-        destination.parent.mkdir(mode=fs.PRIVATE_DIR_MODE, parents=True, exist_ok=True)
-    except OSError as exc:
-        raise LifecycleError("Unable to create the backup destination directory") from exc
     with open_vault(paths, write=False) as session:
-        _remove_stale_backup_temporaries(destination)
         checked = check_session(session, strict_index=False)
+        # Only now, as in 1.0.0: a backup that is refused creates no folders.
+        try:
+            destination.parent.mkdir(mode=fs.PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+        except OSError as exc:
+            raise LifecycleError("Unable to create the backup destination directory") from exc
         scratch = make_locked_dir(
-            destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}"
+            destination.parent / f".{destination.name}.snapshot-{uuid.uuid4().hex}",
+            lock_required=False,
         )
         try:
             snapshot = scratch / DATABASE_FILENAME
@@ -495,7 +627,7 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         except (OSError, sqlite3.Error) as exc:
             raise LifecycleError("Unable to create backup archive") from exc
         finally:
-            discard_locked_dir(scratch)
+            discard_locked_dir(scratch, best_effort=True)
     result: dict[str, Any] = {
         "status": "backed-up",
         "archive": str(destination),
@@ -508,6 +640,11 @@ def backup(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, A
         result["warnings"].append(
             "The archive is inside a Git work tree and is not ignored. It contains the key: do "
             "not commit it; move it outside the repository or add it to .gitignore."
+        )
+    for leftover in _legacy_backup_folders(destination.parent):
+        result["warnings"].append(
+            f"An interrupted Agent-Vault 1.0.0 backup left {leftover}, which can hold a copy "
+            "of the vault and its key. Delete it if no 1.0.0 backup is running."
         )
     return result
 
@@ -671,7 +808,9 @@ def _restore_new(paths: VaultPaths, source: Path) -> dict[str, Any]:
         temporary = None
     finally:
         if temporary is not None:
-            discard_root_temp_dir(temporary)
+            # Best effort, so a cleanup error never hides why the restore
+            # failed; the next command removes an abandoned directory.
+            discard_root_temp_dir(temporary, best_effort=True)
     return manifest
 
 
@@ -697,7 +836,13 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
             fs.replace_durably(paths.pending_key, paths.key)
             fs.durable_step("restore.key-installed")
         finally:
-            fs.remove_tree(staging)
+            # Best effort: after the switch the restore has happened and must
+            # be reported as such. A staging directory left here is inside the
+            # vault directory, ignored by Git, and removed by the next writer.
+            try:
+                fs.remove_tree(staging)
+            except OSError:
+                pass
     return manifest, preserved, leftovers
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -21,7 +22,7 @@ from typing import NoReturn
 
 from . import __version__, fs
 from .errors import AgentVaultError, UsageError, ValidationError, describe_os_error
-from .gitguard import TRACKED_WARNING, tracked_vault_files
+from .gitguard import tracked_vault_files, tracked_warning
 from .lifecycle import backup, forget, migrate, restore, rotate_key, status, verify
 from .models import MEMORY_KINDS, SENSITIVITY_LEVELS, Memory, utc_now
 from .output import emit_error, emit_json, emit_warning
@@ -48,12 +49,15 @@ class AgentVaultArgumentParser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+_ASCII_INTEGER = re.compile(r"[+-]?[0-9]+")
+
+
 def _integer(minimum: int, name: str):  # type: ignore[no-untyped-def]
     def parse(value: str) -> int:
-        try:
-            number = int(value, 10)
-        except ValueError as exc:
-            raise argparse.ArgumentTypeError(f"{name} must be an integer") from exc
+        # ASCII digits only: int() also accepts other scripts' digits and "1_0".
+        if not _ASCII_INTEGER.fullmatch(value.strip()):
+            raise argparse.ArgumentTypeError(f"{name} must be an integer")
+        number = int(value, 10)
         if number < minimum or number > MAX_PAGE_VALUE:
             raise argparse.ArgumentTypeError(
                 f"{name} must be between {minimum} and {MAX_PAGE_VALUE}"
@@ -245,7 +249,7 @@ def _memory_content(args: argparse.Namespace) -> str:
 def _warn_if_tracked(root: Path) -> None:
     tracked = tracked_vault_files(root)
     if tracked:
-        emit_warning(TRACKED_WARNING.format(files=", ".join(tracked[:5])))
+        emit_warning(tracked_warning(tracked))
 
 
 def _emit_with_warnings(result: dict[str, object]) -> None:

@@ -9,6 +9,7 @@ The website renders the same file, so the reference cannot drift from the CLI.
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from agent_vault.cli import build_parser
 TARGET = Path(__file__).resolve().parents[1] / "docs" / "cli-reference.md"
 
 FOOTER = Path(__file__).with_name("cli-reference-footer.md")
+
+_OPTION = re.compile(r"(?<![`\w-])(--[a-z][a-z-]*|\.agentvault(?:/[\w.-]*\w)?)(?![`\w-])")
 
 
 def _usage(parser: argparse.ArgumentParser, width: int = 72) -> str:
@@ -53,7 +56,8 @@ def _row(action: argparse.Action) -> str | None:
             names += f" `{action.metavar or action.dest.upper()}`"
     else:
         names = f"`{action.dest.upper()}`" + (" (optional)" if action.nargs == "?" else "")
-    details = (action.help or "").strip()
+    # Option names and the vault directory read as code, as they do elsewhere.
+    details = _OPTION.sub(r"`\1`", (action.help or "").strip())
     if action.choices:
         details += " One of " + ", ".join(f"`{choice}`" for choice in action.choices) + "."
     if (

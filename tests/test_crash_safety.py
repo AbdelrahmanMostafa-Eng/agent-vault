@@ -13,8 +13,10 @@ command there with `os._exit`, and checks that:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.helpers import (
+    IS_WINDOWS,
     REPO,
     cli_env,
     copy_fixture,
@@ -121,6 +124,10 @@ def _backup_check(root: Path, base: Path, before: set[str]) -> None:
         result = run_cli("restore", str(archive), "--path", str(target))
         assert result.returncode == 0, result.stderr
         assert ids(target) == before
+        # Whatever the killed backup left next to the archive, the next backup
+        # to the same path can replace it.
+        again = run_cli("backup", str(archive), "--path", str(root), "--force")
+        assert again.returncode == 0, again.stderr
 
 
 def _restore_new_check(root: Path, base: Path, before: set[str]) -> None:
@@ -355,6 +362,44 @@ def test_archive_written_by_a_killed_backup_is_never_published(tmp_path: Path) -
         if leftover.is_file():
             with zipfile.ZipFile(leftover) as bundle:
                 assert "context.key" in bundle.namelist()
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows publishes an archive with one rename")
+def test_a_backup_killed_between_link_and_unlink_does_not_block_the_next(tmp_path: Path) -> None:
+    """Killed after the archive got its final name and before its temporary name was removed.
+
+    The archive is complete, but it also has a second name inside the killed
+    backup's workspace, and that copy holds the key. The next backup to the
+    same path must not blame a vault file for the second link, and once the
+    leftover is ten minutes old it removes it, even when it then refuses to
+    replace the archive.
+    """
+    root = _new_vault(tmp_path)
+    destination = tmp_path / "out" / "vault.zip"
+    killed = drive(
+        "crash", "backup", str(destination), "--path", str(root), step=("publish.linked", 1)
+    )
+    assert killed.returncode == CRASHED
+    assert destination.stat().st_nlink == 2
+
+    hour_ago = time.time() - 3600
+    for leftover in destination.parent.glob(".vault.zip.*"):
+        for path in (leftover, *leftover.rglob("*")):
+            os.utime(path, (hour_ago, hour_ago), follow_symlinks=False)
+    again = run_cli("backup", str(destination), "--path", str(root))
+    assert again.returncode == 1
+    assert "already exists" in again.stderr
+    assert not list(destination.parent.glob(".vault.zip.*"))
+    assert destination.stat().st_nlink == 1
+
+    fresh = tmp_path / "out" / "fresh.zip"
+    killed = drive("crash", "backup", str(fresh), "--path", str(root), step=("publish.linked", 1))
+    assert killed.returncode == CRASHED
+    forced = run_cli("backup", str(fresh), "--path", str(root), "--force")
+    assert forced.returncode == 0, forced.stderr
+    target = tmp_path / "restored"
+    assert run_cli("restore", str(fresh), "--path", str(target)).returncode == 0
+    assert ids(target) == ids(root)
 
 
 def test_the_interrupt_message_does_not_claim_more_than_is_true(tmp_path: Path) -> None:

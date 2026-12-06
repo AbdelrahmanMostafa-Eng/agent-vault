@@ -110,8 +110,8 @@ The SQLite layout is versioned separately from the envelope:
 | `1.1` | Agent-Vault 1.0.0 | Master key used directly for payloads and tokens. |
 | `2.0` | Agent-Vault 1.1.0 | Derived subkeys, domain-separated tokens, key fingerprint, rollback journal. |
 
-Reading a `1.x` vault does not upgrade it or change its memories. The first write (or `agent-vault
-migrate`) upgrades it to `2.0` in one transaction, after writing a verified
+Reading a `1.x` vault does not upgrade it or change its memories. `agent-vault migrate`, or the
+first `record`, `rotate-key` or `verify --repair`, upgrades it to `2.0` in one transaction, after writing a verified
 backup to `.agentvault/backups/pre-migration-<version>-<time>.zip`. Agent-Vault
 1.0.0 refuses a `2.0` vault with `Database schema version 2.0 is newer than this
 release`. Versions are compared as numbers.

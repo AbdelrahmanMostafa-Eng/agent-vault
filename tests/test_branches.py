@@ -632,7 +632,7 @@ def test_backup_destination_edges(
 def test_stale_backup_temporaries_are_removed(tmp_path: Path, project: Path) -> None:
     destination = tmp_path / "vault.zip"
     stale_file = tmp_path / ".vault.zip.0123456789abcdef.tmp"
-    stale_dir = tmp_path / ".vault.zip.snapshot-abc123"
+    stale_dir = tmp_path / ".vault.zip.snapshot-0123456789abcdef0123456789abcdef"
     fresh_file = tmp_path / ".vault.zip.fedcba9876543210.tmp"
     stale_file.write_bytes(b"key inside")
     stale_dir.mkdir()
@@ -807,13 +807,18 @@ def test_archive_writer_edges(
     archive_module.snapshot_database(database, snapshot)
     master = load(project / ".agentvault" / "context.key")
     manifest = archive_module.build_manifest(snapshot, master)
+    verify = archive_module.verify_archive
+
+    def another_backup_finishes_first(path: Path, expected: object = None) -> object:
+        checked = verify(path, manifest)
+        destination.write_bytes(b"the other backup")
+        return checked
+
     with monkeypatch.context() as context:
-        context.setattr(
-            archive_module.os.path, "lexists", lambda path: str(path) == str(destination)
-        )
+        context.setattr(archive_module, "verify_archive", another_backup_finishes_first)
         with pytest.raises(LifecycleError, match="already exists"):
             archive_module.write_archive(destination, snapshot, master, manifest, overwrite=False)
-    assert not destination.exists()
+    assert destination.read_bytes() == b"the other backup"
     assert not list(tmp_path.glob(".race.zip.*"))
 
 
@@ -1218,3 +1223,79 @@ def test_installing_retries_a_rename_that_windows_refuses_briefly(
     (tmp_path / "again").mkdir()
     with pytest.raises(PermissionError):
         vault_module._rename_directory(tmp_path / "again", tmp_path / "elsewhere")
+
+
+def test_removing_a_file_or_a_tree_deeper_than_the_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    single = tmp_path / "single"
+    single.write_bytes(b"x")
+    fs.remove_tree(single)
+    assert not single.exists()
+
+    monkeypatch.setattr(fs, "MAX_TREE_DEPTH", 2)
+    deep = tmp_path / "deep"
+    (deep / "a" / "b" / "c" / "d").mkdir(parents=True)
+    with pytest.raises(OSError) as refused:
+        fs.remove_tree(deep)
+    assert refused.value.errno == errno.ELOOP
+    assert (deep / "a" / "b" / "c" / "d").is_dir()
+
+
+def test_a_working_directory_that_cannot_be_locked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unsupported(self: VaultLock) -> None:
+        raise RepositoryError("Unable to acquire the Agent-Vault operation lock: not supported")
+
+    monkeypatch.setattr(locking_module.VaultLock, "acquire", unsupported)
+    with pytest.raises(RepositoryError, match="not supported"):
+        vault_module.make_locked_dir(tmp_path / "required")
+    optional = vault_module.make_locked_dir(tmp_path / "optional", lock_required=False)
+    assert optional == tmp_path / "optional"
+    assert (optional / fs.GITIGNORE_NAME).is_file()
+    assert optional not in vault_module._BUILDING
+
+
+def test_leftovers_that_cannot_be_made_ignored_are_still_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "project"
+    root.mkdir()
+    leftover = root / f"{vault_module.LEGACY_PREVIOUS_PREFIX}1"
+    leftover.mkdir()
+
+    def read_only(directory: Path) -> bool:
+        raise OSError(errno.EROFS, "read-only file system")
+
+    monkeypatch.setattr(fs, "ensure_self_ignoring", read_only)
+    result = status(root)
+    assert result["interrupted_restore"] == [leftover.name]
+    assert "verify" in result["repair"]
+    with pytest.raises(RecoveryRequiredError, match="interrupted restore"):
+        vault_module.refuse_legacy_leftovers(root)
+
+
+def test_a_busy_working_directory_lock_is_never_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only "locks are not supported" lets a backup work unlocked; "busy" never does."""
+
+    def busy(self: VaultLock) -> None:
+        raise VaultBusyError("Agent-Vault is busy")
+
+    monkeypatch.setattr(locking_module.VaultLock, "acquire", busy)
+    with pytest.raises(VaultBusyError):
+        vault_module.make_locked_dir(tmp_path / "optional", lock_required=False)
+
+
+def test_search_tokens_are_plain_hmac_sha256() -> None:
+    """Tokens are HMAC-SHA-256 hex digests, whichever library computes them."""
+    import hashlib
+    import hmac
+
+    from agent_vault import crypto
+
+    key = bytes(range(32))
+    expected = hmac.new(key, b"kind\x00decision", hashlib.sha256).hexdigest()
+    assert crypto._hmac_sha256_hex(key, b"kind\x00decision") == expected

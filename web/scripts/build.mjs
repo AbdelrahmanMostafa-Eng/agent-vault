@@ -13,6 +13,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Marked } from "marked";
+import { codeBlock, codeLine, escapeHtml, indentRules, inlineCode, joinLines } from "./code.mjs";
 import { renderPaths } from "./diagram.mjs";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -22,7 +23,7 @@ const REPO_URL = "https://github.com/AbdelrahmanMostafa-Eng/agent-vault";
 const BLOB = `${REPO_URL}/blob/main`;
 
 const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://agent-vault.vercel.app")).replace(/\/$/, "");
+const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://agent-vault-kappa.vercel.app")).replace(/\/$/, "");
 
 /** @returns {string} */
 function commit() {
@@ -44,15 +45,6 @@ if (!releaseHeading) throw new Error(`CHANGELOG.md has no entry for ${VERSION}`)
 const RELEASED = !/unreleased/i.test(releaseHeading[1]);
 const VERSION_LABEL = RELEASED ? VERSION : `${VERSION}, unreleased`;
 
-/** @param {string} value */
-function escapeHtml(value) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
 /** @param {string} text */
 function slug(text) {
   return text
@@ -63,6 +55,17 @@ function slug(text) {
     .trim()
     .replace(/\s+/g, "-")
     .replace(/^(?=[^a-z])/, "s-");
+}
+
+// --- Code blocks ------------------------------------------------------------------
+
+/**
+ * Give hand-written inline code (in this file and the diagram) the same
+ * treatment as Markdown's.
+ * @param {string} html
+ */
+function keepCodeWords(html) {
+  return html.replace(/<code>([^<]*)<\/code>/g, (_, text) => inlineCode(text));
 }
 
 // --- Routes -----------------------------------------------------------------------
@@ -84,19 +87,19 @@ const DOCS = [
     file: "memory-schema.md",
     route: "/docs/schema",
     label: "JSON schema",
-    about: "The JSON that fetch and record print: every field, its type, the order of memories, filters and paging.",
+    about: "The JSON that `fetch` and `record` print: every field, its type, the order of memories, filters and paging.",
   },
   {
     file: "backup-and-restore.md",
     route: "/docs/backup",
     label: "Backup and restore",
-    about: "What a backup archive contains, how backup verifies it before publishing, and how restore installs it.",
+    about: "What a backup archive contains, how `backup` verifies it before publishing, and how `restore` installs it.",
   },
   {
     file: "recovery.md",
     route: "/docs/recovery",
     label: "Recovery",
-    about: "What an interrupted command leaves behind, what verify --repair does, and leftovers from 1.0.0.",
+    about: "What an interrupted command leaves behind, what `verify --repair` does, and leftovers from 1.0.0.",
   },
   {
     file: "troubleshooting.md",
@@ -105,6 +108,10 @@ const DOCS = [
     about: "Each error message, what it means and what to do about it.",
   },
 ];
+
+/** A summary as plain text, for descriptions: commands are marked as `code` in the summaries. */
+/** @param {string} about */
+const plain = (about) => about.replaceAll("`", "");
 
 const SECURITY_ABOUT = "What the encryption protects, what it does not, what is readable without the key, and what to do if a vault was committed to Git.";
 const CHANGELOG_ABOUT = "Every release, with upgrade notes.";
@@ -142,16 +149,10 @@ function markdown() {
         return `<h${depth} id="${slug(html)}">${html}</h${depth}>\n`;
       },
       code({ text }) {
-        return `<pre tabindex="0"><code>${escapeHtml(text)}</code></pre>\n`;
+        return `${codeBlock(text)}\n`;
       },
       codespan({ text }) {
-        // Lines may break between words of inline code, never inside a short word
-        // such as an option name; long paths and URLs may still break anywhere.
-        /** @param {string} word */
-        const unit = (word) => (word.length <= 24 ? `<span class="nw">${escapeHtml(word)}</span>` : escapeHtml(word));
-        const words = text.split(" ");
-        if (words.length === 1) return `<code${text.length <= 24 ? ' class="nw"' : ""}>${escapeHtml(text)}</code>`;
-        return `<code>${words.map(unit).join(" ")}</code>`;
+        return inlineCode(escapeHtml(text));
       },
     },
   });
@@ -182,30 +183,8 @@ function labelTables(html) {
       let column = 0;
       return `<tr>${cells.replace(/<td([^>]*)>/g, (_cell, /** @type {string} */ attributes) => `<td${attributes} data-label="${escapeHtml(headers[column++] || "")}">`)}</tr>`;
     });
-    return `<div class="table-scroll" tabindex="0"><table class="cols-${headers.length}">${rows}</table></div>`;
+    return `<div class="table-scroll"><table class="cols-${headers.length}">${rows}</table></div>`;
   });
-}
-
-/** First paragraph of a document, as plain text, for descriptions. */
-/** @param {string} source */
-function summary(source) {
-  const paragraph = source
-    .replace(/^# .+\n/, "")
-    .split(/\n\s*\n/)
-    .map((block) => block.trim())
-    .find((block) => block && !block.startsWith("#") && !block.startsWith("|") && !block.startsWith("```"));
-  return (paragraph || "")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[`*_]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-/** @param {string} text @param {number} limit */
-function clip(text, limit) {
-  if (text.length <= limit) return text;
-  const cut = text.slice(0, limit - 1);
-  return `${cut.slice(0, cut.lastIndexOf(" "))}…`;
 }
 
 // --- Layout -----------------------------------------------------------------------
@@ -234,7 +213,7 @@ function layout(page) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(fullTitle)}</title>
 <meta name="description" content="${escapeHtml(page.description)}">
-<link rel="canonical" href="${canonical}">
+${page.route === "/404" ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${canonical}">`}
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
@@ -242,8 +221,7 @@ function layout(page) {
 <meta property="og:site_name" content="Agent-Vault">
 <meta property="og:title" content="${escapeHtml(fullTitle)}">
 <meta property="og:description" content="${escapeHtml(page.description)}">
-<meta property="og:url" content="${canonical}">
-<meta property="og:image" content="${SITE}/og.png">
+${page.route === "/404" ? "" : `<meta property="og:url" content="${canonical}">\n`}<meta property="og:image" content="${SITE}/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Agent-Vault: one memory as stored on disk and as returned by fetch.">
@@ -259,12 +237,12 @@ function layout(page) {
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
 <div class="wrap">
-<a class="wordmark" href="/">Agent-Vault<span>${VERSION_LABEL}</span></a>
+<a class="wordmark" href="/">Agent-Vault <span>${VERSION_LABEL}</span></a>
 <nav class="site-nav" aria-label="Site"><ul>${nav}</ul></nav>
 </div>
 </header>
 <main id="main" class="wrap">
-${page.body}
+${keepCodeWords(page.body)}
 </main>
 <footer class="site-footer">
 <div class="wrap">
@@ -289,13 +267,15 @@ const record = JSON.parse(readFileSync(join(CONTENT, "record.json"), "utf8"));
  */
 function hexDump(width) {
   const bytes = Buffer.from(record.record_hex, "hex");
-  /** @type {{ key: string, plaintext: boolean, offset: number, length: number }[]} */
+  /** @type {{ key: string, label: string, plaintext: boolean, offset: number, length: number }[]} */
   const fields = record.fields;
   const base = record.record_offset;
   /** @param {number} index */
   const fieldAt = (index) => fields.find((field) => index >= field.offset - base && index < field.offset - base + field.length);
   /** @type {{ html: string, ciphertext: boolean }[]} */
   const rows = [];
+  /** @type {Set<string>} */
+  const linked = new Set();
   const start = base - (base % width);
   for (let rowStart = start; rowStart < base + bytes.length; rowStart += width) {
     /** @type {string[]} */
@@ -309,7 +289,14 @@ function hexDump(width) {
       if (!group) return;
       const cls = group.key ? `f${group.plain ? " plain" : ""}` : "";
       const attrs = group.key ? ` class="${cls}" data-f="${group.key}"` : "";
-      hexParts.push(group.key ? `<span${attrs}>${group.hex.join(" ")}</span>` : group.hex.join(" "));
+      const hex = group.hex.join(" ");
+      if (group.key && !linked.has(group.key)) {
+        // The keyboard stop for a field is its first bytes: focusing them
+        // highlights the field where it can be seen, and following them leads
+        // to the legend entry that explains it.
+        linked.add(group.key);
+        hexParts.push(`<a${attrs} href="#field-${group.key}" aria-describedby="field-${group.key}">${hex}</a>`);
+      } else hexParts.push(group.key ? `<span${attrs}>${hex}</span>` : hex);
       asciiParts.push(group.key ? `<span${attrs}>${escapeHtml(group.ascii.join(""))}</span>` : escapeHtml(group.ascii.join("")));
       group = null;
     };
@@ -329,8 +316,10 @@ function hexDump(width) {
       group.ascii.push(ascii);
     }
     flush();
-    const offset = `<span class="off">${rowStart.toString(16).padStart(6, "0")}</span>`;
-    rows.push({ html: `${offset}  ${hexParts.join(" ")}  ${asciiParts.join("")}`, ciphertext });
+    // The offset column (with its separator) is one element, so the narrowest
+    // layout can leave it out.
+    const offset = `<span class="off">${rowStart.toString(16).padStart(6, "0")}  </span>`;
+    rows.push({ html: `${offset}${hexParts.join(" ")}  ${asciiParts.join("")}`, ciphertext });
   }
   const first = rows.findIndex((row) => row.ciphertext);
   let last = first;
@@ -338,7 +327,7 @@ function hexDump(width) {
   const keep = 2;
   if (first >= 0 && last - first + 1 > 2 * keep + 1) {
     const hidden = last - first + 1 - 2 * keep;
-    const marker = `<span class="gap" data-f="payload">${" ".repeat(8)}${hidden} more lines of ciphertext (${hidden * width} bytes)</span>`;
+    const marker = `<span class="gap" data-f="payload"><span class="off">${" ".repeat(8)}</span>${hidden} more lines of ciphertext (${hidden * width} bytes)</span>`;
     rows.splice(first + keep, hidden, { html: marker, ciphertext: true });
   }
   return rows.map((row) => row.html).join("\n");
@@ -364,7 +353,8 @@ function annotatedJson() {
   };
   let section = "";
   let inTags = false;
-  return record.fetch_output
+  /** @type {string[]} */
+  const lines = record.fetch_output
     .trimEnd()
     .split("\n")
     .map((/** @type {string} */ line) => {
@@ -381,13 +371,61 @@ function annotatedJson() {
         mapping = ["payload", "secret"];
         if (line.includes("]")) inTags = false;
       }
-      const indent = line.match(/^ */)?.[0].length ?? 0;
+      const indent = line.length - line.trimStart().length;
       const text = escapeHtml(line.slice(indent));
       const content = mapping ? `<span class="f ${mapping[1]}" data-f="${mapping[0]}">${text}</span>` : text;
-      // One block per line; the class gives the indent and a hanging indent for wrapped lines.
-      return `<span class="ln i${Math.min(indent, 10)}">${content}</span>`;
-    })
-    .join("");
+      return codeLine(line, `${" ".repeat(indent)}${content}`);
+    });
+  return joinLines(lines);
+}
+
+/**
+ * A few lines of the captured record for the first screen: where the id starts,
+ * and where the payload starts, with the matching lines of fetch output.
+ */
+function recordPeek() {
+  const bytes = Buffer.from(record.record_hex, "hex");
+  /** @type {{ key: string, plaintext: boolean, offset: number, length: number }[]} */
+  const fields = record.fields;
+  const base = record.record_offset;
+  /** @param {string} key */
+  const field = (key) => /** @type {{ key: string, plaintext: boolean, offset: number, length: number }} */ (fields.find((item) => item.key === key));
+  /** @param {number} from @param {number} count */
+  const lines = (from, count) => {
+    const out = [];
+    for (let line = 0; line < count; line += 1) {
+      const at = from + line * 8;
+      const cells = [...bytes.subarray(at - base, at - base + 8)].map((byte, index) => {
+        const position = at + index;
+        const owner = fields.find((item) => position >= item.offset && position < item.offset + item.length);
+        const hex = byte.toString(16).padStart(2, "0");
+        return owner && owner.plaintext ? `<span class="r">${hex}</span>` : hex;
+      });
+      out.push(`<span class="off">${at.toString(16).padStart(6, "0")}</span> ${cells.join(" ")}`);
+    }
+    return out.join("\n");
+  };
+  const id = field("id");
+  const token = field("token_header");
+  /** Three lines of the captured output, exactly as printed apart from their indent. */
+  /** @param {string} key */
+  const outputLine = (key) => {
+    const line = /** @type {string} */ (record.fetch_output).split("\n").find((text) => text.trimStart().startsWith(`"${key}": `));
+    if (!line) throw new Error(`the captured fetch output has no "${key}" line`);
+    return escapeHtml(line.trim());
+  };
+  const json = [`<span class="r">${outputLine("id")}</span>`, outputLine("kind"), outputLine("content")]
+    .map((line) => `<span class="ln">${line}</span>`)
+    .join("\n");
+  return `<aside class="peek" aria-labelledby="peek-title">
+<p class="peek-title" id="peek-title">One memory, captured from the CLI</p>
+<p class="peek-label">In <code>context.db</code></p>
+<pre class="peek-code">${lines(id.offset, 3)}\n<span class="off">     …</span>\n${lines(token.offset, 2)}</pre>
+<p class="peek-label">Three of the lines <code>agent-vault fetch</code> printed</p>
+<pre class="peek-code peek-json">${json}</pre>
+<p class="legend-key"><span class="sample" aria-hidden="true">7b</span>Readable without the key</p>
+<p class="peek-more"><a href="#record-title">The whole record, field by field</a></p>
+</aside>`;
 }
 
 function recordFigure() {
@@ -396,7 +434,7 @@ function recordFigure() {
   const legend = fields
     .map((field) => {
       const name = /^[a-z_]+$/.test(field.label) ? `<code>${escapeHtml(field.label)}</code>` : escapeHtml(field.label);
-      return `<li class="${field.plaintext ? "plain" : ""}" data-f="${field.key}" tabindex="0"><b>${name}</b>${escapeHtml(field.note)} <span class="bytes">${field.length} bytes.</span></li>`;
+      return `<li class="${field.plaintext ? "plain" : ""}" data-f="${field.key}" id="field-${field.key}"><b>${name}</b>${escapeHtml(field.note)} <span class="bytes">${field.length} bytes.</span></li>`;
     })
     .join("\n");
   const bytes = Buffer.from(record.record_hex, "hex").length;
@@ -404,18 +442,18 @@ function recordFigure() {
 <div class="record">
 <section class="record-panel" aria-label="Bytes in context.db">
 <div class="record-head"><b>In <code>.agentvault/context.db</code></b><span class="muted">offset ${record.record_offset.toLocaleString("en-US")} of ${record.database_bytes.toLocaleString("en-US")} bytes</span></div>
-<pre class="hex hex-wide" tabindex="0" aria-label="Hex dump, 16 bytes per line">${hexDump(16)}</pre>
-<pre class="hex hex-narrow" tabindex="0" aria-label="Hex dump, 8 bytes per line">${hexDump(8)}</pre>
+<pre class="hex hex-wide">${hexDump(16)}</pre>
+<pre class="hex hex-narrow">${hexDump(8)}</pre>
 </section>
 <section class="record-panel" aria-label="Output of agent-vault fetch">
 <div class="record-head"><b><code>${escapeHtml(record.command)}</code></b><span class="muted">${escapeHtml(record.captured_with)}</span></div>
-<pre class="json" tabindex="0">${annotatedJson()}</pre>
+<pre class="json">${annotatedJson()}</pre>
 </section>
 </div>
 <ul class="record-legend">
 ${legend}
 </ul>
-<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload. Point at a field, or move to it with the Tab key, to find it in both views.</figcaption>
+<figcaption class="record-caption">One memory, captured from the CLI with synthetic data by <a href="${BLOB}/web/scripts/capture_record.py">capture_record.py</a>: the ${bytes} bytes of its row in the database, from SQLite's cell prefix to the end of the payload, and the JSON <code>fetch</code> printed for it. The memory text, kind, tags and source appear only inside the encrypted payload; its size and the time it was encrypted do not. Point at a field to find it in the bytes and, where <code>fetch</code> prints it, in the JSON. With the keyboard, Tab moves through the first bytes of each field, and Enter goes to its description below.</figcaption>
 </figure>`;
 }
 
@@ -442,7 +480,37 @@ function inline(text) {
 
 // --- Pages ------------------------------------------------------------------------
 
-const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8");
+/**
+ * One highlight rule per field of the captured record, so every field the
+ * record view shows can be found in both views (and none can be forgotten).
+ */
+function highlightRules() {
+  const keys = [.../** @type {{ key: string }[]} */ (record.fields).map((field) => field.key), "project"];
+  /** @param {string} target */
+  const rule = (target) => keys.map((key) => `.record-figure:has([data-f="${key}"]:is(:hover, :focus)) ${target}[data-f="${key}"]`).join(",\n");
+  return `
+/* Generated by scripts/build.mjs from content/record.json. */
+${rule("")},
+.record-legend li:target {
+  background: var(--neutral-wash);
+  box-shadow: 0 0 0 1px var(--neutral-wash);
+}
+
+${rule(".plain")} {
+  background: var(--signal-wash);
+  box-shadow: 0 0 0 1px var(--signal-wash);
+}
+
+/* Forced colors drop backgrounds and shadows: outline the field instead. */
+@media (forced-colors: active) {
+${rule("")} {
+  outline: 2px solid Highlight;
+}
+}
+`;
+}
+
+const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8") + highlightRules() + indentRules();
 const STYLESHEET = `/styles.${createHash("sha256").update(STYLESHEET_SOURCE).digest("hex").slice(0, 10)}.css`;
 
 function homePage() {
@@ -452,10 +520,15 @@ function homePage() {
 <section class="section masthead" aria-labelledby="intro">
 <div class="margin"><p class="title">Encrypted, local memory for AI agents</p><p>Version ${VERSION}${RELEASED ? "" : ", not yet released"}. Python 3.10 or newer on Linux, macOS and Windows. MIT license.</p></div>
 <div class="body">
+<div class="intro">
+<div class="intro-text">
 <h1 id="intro">Agent-Vault keeps an agent's project memory in an encrypted database inside the project.</h1>
 <p class="lede">Agents record decisions, facts, constraints and to-dos with <code class="nw">agent-vault record</code> and read the project's state back as one JSON document with <code class="nw">agent-vault fetch</code>. It is a command-line program that runs on your machine; there is no server or account, and it makes no network connections.</p>
+</div>
+${recordPeek()}
+</div>
 <p class="install-label">Install from the repository (it is not published on PyPI)</p>
-<pre tabindex="0"><code>pipx install "git+${REPO_URL}.git"</code></pre>
+${codeBlock(`pipx install "git+${REPO_URL}.git"`)}
 <ul class="facts">
 <li><b>Stored</b><span>One SQLite file in <code class="nw">.agentvault/</code>, which also tells Git to ignore it. Every command takes a lock, so several agents can share a vault.</span></li>
 <li><b>Encrypted</b><span>Each memory is encrypted and authenticated with Fernet (AES-128-CBC, HMAC-SHA-256) under a key derived from a random 256-bit master key.</span></li>
@@ -466,12 +539,12 @@ function homePage() {
 
 <section class="section" aria-labelledby="record-title">
 <div class="margin"><h2 id="record-title">One record, twice</h2></div>
-<div class="body record-intro"><p>The same memory where it is stored and where an agent receives it. Everything in the signal color can be read by anyone with the file, without the key.</p><p class="legend-key"><span class="swatch" aria-hidden="true"></span>Readable without the key</p></div>
+<div class="body record-intro"><p>The same memory where it is stored and where an agent receives it. Everything in the signal color, underlined with dots, can be read by anyone with the file, without the key.</p><p class="legend-key"><span class="sample" aria-hidden="true">7b</span>Readable without the key</p></div>
 <div class="full">${recordFigure()}</div>
 </section>
 
-<section class="section" aria-labelledby="paths-title">
-<div class="margin"><h2 id="paths-title">Three paths through the vault</h2><p>Every command follows one of these. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the next command finishes or discards the rest. <a href="/docs/recovery">How recovery works</a>.</p></div>
+<section class="section paths-section" aria-labelledby="paths-title">
+<div class="margin"><h2 id="paths-title">Paths through the vault</h2><p>Every command on an existing vault follows one of the first three paths. A change is either complete on disk or absent; a killed process leaves the vault in one of the two states, and the fourth path, run by the next command that writes, finishes or discards the rest. <code>init</code>, and <code>restore</code> into a new directory, build the vault in a temporary directory and rename it into place; <code>verify --repair</code> removes one that a killed command left. <a href="/docs/recovery">How recovery works</a>.</p></div>
 <div class="body">${renderPaths()}</div>
 </section>
 
@@ -488,12 +561,12 @@ function homePage() {
 <section class="section" aria-labelledby="start-title">
 <div class="margin"><h2 id="start-title">Start</h2><p>Run in the project's root directory.</p></div>
 <div class="body">
-<pre tabindex="0"><code>agent-vault init . --name "Checkout Service"
+${codeBlock(`agent-vault init . --name "Checkout Service"
 agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
-printf '%s\\n' 'Private note' | agent-vault record --stdin --sensitivity private
+printf '%s' 'Private note' | agent-vault record --stdin --sensitivity private
 agent-vault fetch . --pretty
 agent-vault verify .
-agent-vault backup ~/agent-vault-backups/checkout.zip --path .</code></pre>
+agent-vault backup ~/agent-vault-backups/checkout.zip --path .`)}
 <p>Next: the <a href="/docs/quickstart">quick start</a>, the <a href="/docs/cli">CLI reference</a> and the <a href="/docs/schema">JSON schema</a>. Upgrading from 1.0.0: see the <a href="/changelog">changelog</a>.</p>
 </div>
 </section>
@@ -530,12 +603,12 @@ function pageList() {
     { route: "/changelog", label: "Changelog", about: CHANGELOG_ABOUT },
   ];
   return `<ul class="page-list">${entries
-    .map((entry) => `<li><a href="${entry.route}">${entry.label}</a><p>${escapeHtml(entry.about)}</p></li>`)
+    .map((entry) => `<li><a href="${entry.route}">${entry.label}</a><p>${inline(entry.about)}</p></li>`)
     .join("")}</ul>`;
 }
 
 /**
- * @param {{ file: string, route: string, label: string }} doc
+ * @param {{ file: string, route: string, label: string, about: string }} doc
  */
 function docPage(doc) {
   const source = readFileSync(join(CONTENT, "docs", doc.file), "utf8");
@@ -549,7 +622,7 @@ ${html}
 <p class="source muted">Source: <a href="${BLOB}/docs/${doc.file}">docs/${doc.file}</a></p>
 </article>
 </div>`;
-  return layout({ route: doc.route, title, description: clip(summary(source), 158), body });
+  return layout({ route: doc.route, title, description: plain(doc.about), body });
 }
 
 function docsIndex() {
@@ -575,8 +648,8 @@ function securityPage() {
   /** @param {string} id @param {string} cls @param {string} source */
   const mark = (id, cls, source) =>
     source.replace(
-      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll" tabindex="0">`),
-      `$1<div class="table-scroll ${cls}" tabindex="0">`,
+      new RegExp(`(<h2 id="${id}">[\\s\\S]*?)<div class="table-scroll"`),
+      `$1<div class="table-scroll ${cls}"`,
     );
   const html = mark(
     "what-agent-vault-does-not-protect",
@@ -592,7 +665,7 @@ ${html}
 <p class="source muted">Source: <a href="${BLOB}/docs/security-model.md">docs/security-model.md</a></p>
 </article>
 </div>`;
-  return layout({ route: "/security", title, description: clip(summary(securitySource), 158), body });
+  return layout({ route: "/security", title, description: `Agent-Vault security model: ${SECURITY_ABOUT.charAt(0).toLowerCase()}${SECURITY_ABOUT.slice(1)}`, body });
 }
 
 function changelogPage() {

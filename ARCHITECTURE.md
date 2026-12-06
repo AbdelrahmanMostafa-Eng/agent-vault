@@ -48,7 +48,12 @@ SQLite creates (the database, its journal, snapshots) and copied files are
 created inside owner-only directories and restricted afterwards. Key files are
 read through the open descriptor so they cannot be swapped between the check
 and the read. Links (symlinks, Windows junctions) are refused for every vault
-path.
+path. Temporary directories are deleted without ever following a link, even
+one swapped in while the deletion runs: on Linux and macOS every step goes
+through an open directory descriptor (`O_NOFOLLOW`); on Windows each directory
+is held open, without delete sharing, while it is emptied, so it cannot be
+renamed or replaced by a junction, and a link found inside is removed, never
+entered.
 
 ### Database (internal schema 2.0)
 
@@ -138,7 +143,9 @@ payload is decrypted and checked first; a verified backup is written to
 tables and records `key_id` and `schema_version = 2.0`. The journal mode is
 switched from WAL to the rollback journal before that transaction. Readers
 never migrate; they read 1.x vaults with the 1.x scheme and filter by
-decrypting.
+decrypting. A 1.0.0 command switches any database it opens to WAL before it
+reads the version and refuses a 2.0 vault, so recovery (exclusive lock) also
+switches a 2.0 database found in WAL mode back to the rollback journal.
 
 **1.0.0 leftovers** (`legacy`). For `.rotation-*` directories, every database
 and key in the live vault and the leftover are paired and probed on scratch

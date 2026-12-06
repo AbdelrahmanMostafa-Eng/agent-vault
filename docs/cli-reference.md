@@ -23,7 +23,7 @@ agent-vault init [-h] [--name NAME] [path]
 
 | Argument | Meaning |
 | --- | --- |
-| `PATH` (optional) | Project directory that holds .agentvault (default: the current directory). |
+| `PATH` (optional) | Project directory that holds `.agentvault` (default: the current directory). |
 | `--name` `NAME` | Human-readable project name (default: the directory name). |
 
 ## `record`
@@ -40,14 +40,14 @@ agent-vault record [-h] [--stdin | --file FILE]
 
 | Argument | Meaning |
 | --- | --- |
-| `CONTENT` (optional) | Memory text. It is visible in shell history and the process list; use --stdin or --file for anything sensitive. |
+| `CONTENT` (optional) | Memory text. It is visible in shell history and the process list; use `--stdin` or `--file` for anything sensitive. |
 | `--stdin` | Read the memory text from standard input (UTF-8). |
 | `--file` `FILE` | Read the memory text from a UTF-8 file; symlinks are refused. |
 | `--kind` `KIND` | What kind of memory this is. One of `decision`, `fact`, `constraint`, `todo`, `note`. Default: `note`. |
 | `--tag` `TAG` | Label for filtering; repeat for several (up to 32, stored in lower case). |
 | `--source` `SOURCE` | Where the memory came from, such as a file or an agent name. |
 | `--sensitivity` `SENSITIVITY` | A label kept inside the encrypted payload; every memory is encrypted either way. One of `normal`, `private`, `secret`. Default: `normal`. |
-| `--path` `PATH` | Project directory that holds .agentvault (default: the current directory). |
+| `--path` `PATH` | Project directory that holds `.agentvault` (default: the current directory). |
 
 ## `fetch`
 
@@ -61,7 +61,7 @@ agent-vault fetch [-h] [--kind {decision,fact,constraint,todo,note}]
 
 | Argument | Meaning |
 | --- | --- |
-| `PATH` (optional) | Project directory that holds .agentvault (default: the current directory). |
+| `PATH` (optional) | Project directory that holds `.agentvault` (default: the current directory). |
 | `--kind` `KIND` | Only memories of this kind. One of `decision`, `fact`, `constraint`, `todo`, `note`. |
 | `--tag` `TAG` | Only memories that carry this tag. |
 | `--limit` `LIMIT` | Return at most this many memories (newest first). |
@@ -78,7 +78,7 @@ agent-vault status [-h] [path]
 
 | Argument | Meaning |
 | --- | --- |
-| `PATH` (optional) | Project directory that holds .agentvault (default: the current directory). |
+| `PATH` (optional) | Project directory that holds `.agentvault` (default: the current directory). |
 
 ## `migrate`
 
@@ -90,7 +90,7 @@ agent-vault migrate [-h] [path]
 
 | Argument | Meaning |
 | --- | --- |
-| `PATH` (optional) | Project directory that holds .agentvault (default: the current directory). |
+| `PATH` (optional) | Project directory that holds `.agentvault` (default: the current directory). |
 
 ## `rotate-key`
 
@@ -102,7 +102,7 @@ agent-vault rotate-key [-h] [path]
 
 | Argument | Meaning |
 | --- | --- |
-| `PATH` (optional) | Project directory that holds .agentvault (default: the current directory). |
+| `PATH` (optional) | Project directory that holds `.agentvault` (default: the current directory). |
 
 ## `verify`
 
@@ -114,7 +114,7 @@ agent-vault verify [-h] [--repair] [path]
 
 | Argument | Meaning |
 | --- | --- |
-| `PATH` (optional) | Project directory that holds .agentvault (default: the current directory). |
+| `PATH` (optional) | Project directory that holds `.agentvault` (default: the current directory). |
 | `--repair` | Also finish interrupted operations (including those left by 1.0.0), migrate, rebuild the search index and restrict file permissions. |
 
 ## `forget`
@@ -128,7 +128,7 @@ agent-vault forget [-h] [--path PATH] id
 | Argument | Meaning |
 | --- | --- |
 | `ID` | The memory id, as printed by fetch or record. |
-| `--path` `PATH` | Project directory that holds .agentvault (default: the current directory). |
+| `--path` `PATH` | Project directory that holds `.agentvault` (default: the current directory). |
 
 ## `backup`
 
@@ -140,8 +140,8 @@ agent-vault backup [-h] [--path PATH] [--force] archive
 
 | Argument | Meaning |
 | --- | --- |
-| `ARCHIVE` | Destination ZIP file; must be outside every .agentvault directory. |
-| `--path` `PATH` | Project directory that holds .agentvault (default: the current directory). |
+| `ARCHIVE` | Destination ZIP file; must be outside every `.agentvault` directory. |
+| `--path` `PATH` | Project directory that holds `.agentvault` (default: the current directory). |
 | `--force` | Replace an existing archive at the destination. |
 
 ## `restore`
@@ -156,7 +156,7 @@ agent-vault restore [-h] [--path PATH] [--force] archive
 | --- | --- |
 | `ARCHIVE` | Backup ZIP file written by agent-vault backup. |
 | `--path` `PATH` | Project directory to restore into (created if missing). |
-| `--force` | Replace an existing vault; the replaced vault is kept in .agentvault/backups. |
+| `--force` | Replace an existing vault; the replaced vault is kept in `.agentvault/backups`. |
 
 ## Exit codes and output
 

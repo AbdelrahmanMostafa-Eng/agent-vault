@@ -165,7 +165,7 @@ main.wrap {
 .wordmark span {
   font-weight: 400;
   color: var(--ink-2);
-  margin-left: 8px;
+  margin-left: 4px;
   font-size: 15.5px;
 }
 
@@ -361,6 +361,9 @@ kbd,
 pre {
   font-family: var(--mono);
   font-variant-numeric: normal;
+  /* Only 400 and 500 are shipped: inside bold text, use 500 rather than a
+     synthesized bold. */
+  font-synthesis-weight: none;
 }
 
 :not(pre) > code {
@@ -400,10 +403,6 @@ pre {
     linear-gradient(to right, var(--scroll-shade), transparent) left center / 12px 100% no-repeat scroll,
     linear-gradient(to left, var(--scroll-shade), transparent) right center / 12px 100% no-repeat scroll,
     var(--panel);
-}
-
-pre code {
-  white-space: pre;
 }
 
 /* Tables -------------------------------------------------------------- */
@@ -486,6 +485,112 @@ td:first-child {
   margin-top: 0;
 }
 
+/* The first screen shows a few real bytes of the record: under the lede on
+   narrow screens, beside the headline on wide ones. The full record view
+   follows below. */
+.peek {
+  max-width: 30rem;
+  border-top: 1px solid var(--rule-strong);
+  padding-top: 10px;
+  margin: 6px 0 28px;
+}
+
+/* Below 1024 px the peek comes straight after the headline, so a small
+   phone's first screen shows bytes of the record; the lede follows it. The
+   reading order stays headline, lede, peek. */
+@media (max-width: 1023px) {
+  .intro {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .intro-text {
+    display: contents;
+  }
+
+  .intro h1 {
+    order: 1;
+  }
+
+  .intro .peek {
+    order: 2;
+  }
+
+  .intro .lede {
+    order: 3;
+  }
+}
+
+@media (min-width: 1024px) {
+  .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 17.5rem;
+    gap: 40px;
+    align-items: start;
+  }
+
+  .peek {
+    margin-bottom: 0;
+  }
+}
+
+.peek-title {
+  font-weight: 640;
+  font-stretch: 87.5%;
+  font-size: 15.5px;
+  margin: 0 0 12px;
+}
+
+.peek-label {
+  font-size: 13.5px;
+  color: var(--ink-2);
+  margin: 0 0 4px;
+}
+
+.peek-code {
+  margin: 0 0 14px;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre;
+  overflow: hidden;
+  color: var(--ink-2);
+}
+
+/* JSON lines wrap with a hanging indent rather than being cut off; the
+   newlines between them are for reading without the stylesheet. */
+.peek-code.peek-json {
+  white-space: normal;
+}
+
+.peek-json .ln {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-left: 2ch;
+  text-indent: -2ch;
+}
+
+.peek-code .r {
+  color: var(--signal);
+}
+
+.peek-code .off {
+  color: var(--ink-3, var(--ink-2));
+}
+
+.peek .legend-key {
+  font-size: 13.5px;
+  margin: 0;
+}
+
+.peek-more {
+  font-size: 15.5px;
+  margin: 10px 0 0;
+}
+
 /* Record view (signature element) ------------------------------------ */
 
 .legend-key {
@@ -496,11 +601,10 @@ td:first-child {
   color: var(--ink-2);
 }
 
-.swatch {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  background: var(--signal);
+.legend-key .sample {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--signal);
   flex: none;
 }
 
@@ -565,6 +669,22 @@ td:first-child {
   color: var(--signal);
 }
 
+/* What can be read without the key is marked by more than its color: a dotted
+   underline, which also survives forced colors and monochrome screens. */
+.hex .f.plain,
+.json .f.plain,
+.peek-code .r,
+.legend-key .sample,
+.record-legend .plain b {
+  /* Longhands: Safari before 26.2 drops the whole shorthand when it has a
+     style or a thickness. */
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+
 .json .f.secret {
   color: var(--ink);
 }
@@ -573,23 +693,23 @@ td:first-child {
   color: var(--ink);
 }
 
-/* JSON lines are blocks; wrapped lines hang two characters past their indent. */
+/* Code blocks and the JSON panel wrap rather than scroll: one block per
+   line, the indent kept in the text (so a copy is exact), and a wrapped line
+   hanging two characters past its indent (the generated .ln.i<N> rules,
+   measured against the block's width). The newlines between the lines are
+   for reading without the stylesheet; here the blocks separate the lines. */
+pre.code,
 pre.json {
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
+  container-type: inline-size;
 }
 
-.json .ln {
+pre.code .ln,
+pre.json .ln {
   display: block;
-  text-indent: -2ch;
+  white-space: pre-wrap;
 }
-
-.json .i0 { padding-left: 2ch; }
-.json .i2 { padding-left: 4ch; }
-.json .i4 { padding-left: 6ch; }
-.json .i6 { padding-left: 8ch; }
-.json .i8 { padding-left: 10ch; }
-.json .i10 { padding-left: 12ch; }
 
 .hex .gap {
   color: var(--ink-2);
@@ -601,7 +721,38 @@ pre.json {
   display: none;
 }
 
-@media (min-width: 1200px) {
+/* Eight bytes per line still need a little room at the narrowest widths.
+   Below 380 px the offset column is left out (the panel head gives the
+   record's offset). Every hex line keeps at least 5% of its room spare at any
+   width, so a browser that rounds character widths differently still fits
+   it without scrolling; tests/smoke.mjs checks every width. */
+@media (max-width: 400px) {
+  .record pre.hex-narrow {
+    font-size: 12px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .record pre.hex-narrow .gap {
+    font-size: 12.5px;
+  }
+}
+
+@media (max-width: 379px) {
+  .record pre.hex-narrow .off {
+    display: none;
+  }
+}
+
+/* Sixteen bytes per line, at 12 px, wherever the hex panel has the room:
+   from 1200 px beside the JSON, and from 660 to 819 px, where the record is
+   one column. The panel is never wider than about 600 px beside the JSON,
+   which would leave a 13 px line almost no spare room. */
+.record pre.hex-wide {
+  font-size: 12px;
+}
+
+@media (min-width: 660px) and (max-width: 819px), (min-width: 1200px) {
   .hex-wide {
     display: block;
   }
@@ -633,28 +784,13 @@ pre.json {
   border-radius: 1px;
 }
 
-/* Pointing at a field, or focusing its legend entry, highlights it in both views. */
-.record-figure:has([data-f="header"]:is(:hover, :focus)) [data-f="header"],
-.record-figure:has([data-f="id"]:is(:hover, :focus)) [data-f="id"],
-.record-figure:has([data-f="created_at"]:is(:hover, :focus)) [data-f="created_at"],
-.record-figure:has([data-f="sort_key"]:is(:hover, :focus)) [data-f="sort_key"],
-.record-figure:has([data-f="kind_token"]:is(:hover, :focus)) [data-f="kind_token"],
-.record-figure:has([data-f="payload"]:is(:hover, :focus)) [data-f="payload"],
-.record-figure:has([data-f="project"]:is(:hover, :focus)) [data-f="project"] {
-  background: var(--neutral-wash);
-  box-shadow: 0 0 0 1px var(--neutral-wash);
-}
+/* Pointing at a field, focusing its first bytes, or following them to its
+   legend entry highlights it in both views: scripts/build.mjs appends one
+   rule per field of content/record.json. The first bytes are links that look
+   like the bytes around them. */
 
-.record-figure:has([data-f="id"]:is(:hover, :focus)) .plain[data-f="id"],
-.record-figure:has([data-f="created_at"]:is(:hover, :focus)) .plain[data-f="created_at"],
-.record-figure:has([data-f="sort_key"]:is(:hover, :focus)) .plain[data-f="sort_key"],
-.record-figure:has([data-f="project"]:is(:hover, :focus)) .plain[data-f="project"] {
-  background: var(--signal-wash);
-  box-shadow: 0 0 0 1px var(--signal-wash);
-}
-
-.record-legend li:focus-visible {
-  outline-offset: -3px;
+.hex a.f {
+  text-decoration-line: none;
 }
 
 .record-legend {
@@ -662,7 +798,7 @@ pre.json {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   border: 1px solid var(--rule-strong);
   border-top: 0;
 }
@@ -676,11 +812,11 @@ pre.json {
   color: var(--ink-2);
 }
 
-.record-legend li:nth-child(3n + 1) {
+.record-legend li:nth-child(4n + 1) {
   border-left: 0;
 }
 
-.record-legend li:nth-child(-n + 3) {
+.record-legend li:nth-child(-n + 4) {
   border-top: 0;
 }
 
@@ -777,7 +913,25 @@ pre.json {
 
 .dg-narrow {
   display: none;
-  max-width: 440px;
+  max-width: 410px;
+}
+
+/* From the narrow layout up to 1200 px, the drawing would be squeezed into
+   the body column (labels under 10 px): it takes the full width under its
+   heading instead, as on narrow screens. */
+@media (min-width: 901px) and (max-width: 1199px) {
+  .paths-section > .margin,
+  .paths-section > .body {
+    grid-column: 1 / -1;
+  }
+
+  .paths-section > .margin {
+    margin-bottom: 18px;
+  }
+
+  .paths-section > .margin p {
+    max-width: var(--measure);
+  }
 }
 
 .dg text {
@@ -801,6 +955,10 @@ pre.json {
   stroke: var(--paper);
   stroke-width: 5px;
   stroke-linejoin: round;
+}
+
+.dg-label-bg {
+  fill: var(--paper);
 }
 
 .dg-seg-text {
@@ -954,12 +1112,16 @@ pre.json {
   background: var(--ink);
 }
 
+/* A cross, not a box: a hollow square reads as an unticked checkbox. */
 .ledger .not li::before {
-  width: 9px;
-  height: 9px;
-  top: 17.5px;
-  background: transparent;
-  border: 1px solid var(--ink);
+  content: "\00d7";
+  content: "\00d7" / "";
+  top: 11px;
+  width: auto;
+  height: auto;
+  background: none;
+  font-size: 17px;
+  line-height: 22.5px;
 }
 
 .ledger-note {
@@ -974,13 +1136,13 @@ pre.json {
 }
 
 .not-protected td:first-child::before {
-  content: "";
+  content: "\00d7";
+  content: "\00d7" / "";
   position: absolute;
   left: 0;
-  top: 17px;
-  width: 9px;
-  height: 9px;
-  border: 1px solid var(--ink);
+  top: 10px;
+  font-size: 17px;
+  line-height: 23px;
 }
 
 .protected td:first-child {
@@ -1031,8 +1193,10 @@ pre.json {
   color: var(--ink-2);
 }
 
-/* The list of every page, on the docs index and the 404 page. */
-.page-list {
+/* The list of every page, on the docs index and the 404 page. Qualified with
+   .prose so it outranks the indented prose list it sits in. */
+.page-list,
+.prose .page-list {
   list-style: none;
   margin: 8px 0 0;
   padding: 0;
@@ -1122,6 +1286,12 @@ pre.json {
     padding: 12px;
   }
 
+  /* 12 px, not 12.5: where a browser rounds each character to whole pixels,
+     12.5 px characters become 8 px wide and a line no longer fits. */
+  .record pre.hex {
+    font-size: 12px;
+  }
+
   .record-legend {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1196,9 +1366,17 @@ pre.json {
   .dg-narrow {
     display: block;
   }
+
+  /* One column, as wide as the drawing, so the notes read with it. */
+  .dg-notes {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 440px;
+  }
 }
 
-@media (max-width: 700px) {
+/* One column until the hex panel has room for a whole line of eight bytes
+   with its offset. */
+@media (max-width: 819px) {
   .record {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1311,8 +1489,11 @@ pre.json {
     font-weight: 640;
   }
 
+  /* The visually hidden header row already names each column for screen
+     readers; the empty alternative text keeps the label from being read twice. */
   .prose td:not(:first-child)::before {
     content: attr(data-label);
+    content: attr(data-label) / "";
     display: block;
     font-size: 13px;
     font-weight: 640;
@@ -1338,7 +1519,7 @@ pre.json {
   }
 
   .not-protected td:first-child::before {
-    top: 8.5px;
+    top: 1.5px;
   }
 
   .protected td:first-child::before {

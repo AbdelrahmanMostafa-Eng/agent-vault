@@ -450,3 +450,9 @@ def test_windows_commands_are_safe_in_cmd_and_powershell(path: str, expected: st
     from agent_vault.output import windows_command
 
     assert windows_command(("agent-vault", "verify", "--repair", path)) == expected
+
+
+@pytest.mark.parametrize("value", ["١٢", "1_0", "１"])
+def test_page_numbers_take_ascii_digits_only(value: str) -> None:
+    with pytest.raises(UsageError, match="must be an integer"):
+        build_parser().parse_args(["fetch", "--limit", value])

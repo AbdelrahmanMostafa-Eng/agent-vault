@@ -25,6 +25,7 @@ from agent_vault.storage import (
     key_path,
     list_memories,
     memory_count,
+    repository_dir,
     repository_lock,
     upgrade_schema,
 )
@@ -572,3 +573,169 @@ def test_a_read_only_vault_without_a_lock_file_is_refused_clearly(
     monkeypatch.setattr(locking.os, "open", no_permission)
     with pytest.raises(RepositoryError, match="no lock file.*permission denied"):
         fetch_state(project)
+
+
+def test_a_1_0_0_vault_on_read_only_storage_gets_an_accurate_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLite cannot open a write-ahead-log database read-only; that is not corruption."""
+    import agent_vault.db as db_module
+    from tests.helpers import copy_fixture
+
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    real_connect = db_module.sqlite3.connect
+
+    def unable(*args: object, **kwargs: object) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(db_module.sqlite3, "connect", unable)
+    monkeypatch.setattr(db_module.os, "access", lambda path, mode: False)
+    with pytest.raises(RepositoryError, match="read-only for you.*open it once where it is"):
+        fetch_state(root)
+    monkeypatch.setattr(db_module.os, "access", lambda path, mode: True)
+    with pytest.raises(RepositoryError, match="unavailable or corrupted"):
+        fetch_state(root)
+    monkeypatch.setattr(db_module.sqlite3, "connect", real_connect)
+
+
+def _journal_bytes(root: Path) -> tuple[int, int]:
+    """The database header's write and read format versions: 1 for a rollback journal, 2 for WAL."""
+    header = database_path(root).read_bytes()[:20]
+    return header[18], header[19]
+
+
+def _switch_to_wal(root: Path) -> None:
+    """What every Agent-Vault 1.0.0 command does first."""
+    with closing(sqlite3.connect(database_path(root))) as connection:
+        assert connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    assert _journal_bytes(root) == (2, 2)
+
+
+@pytest.mark.parametrize("kind", ["1.0.0 format", "opened by 1.0.0"])
+def test_the_command_the_read_only_message_names_makes_the_vault_readable_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Review 10 H1: the message promised that "the first write" fixes such a vault.
+
+    `forget` is a write that does not upgrade a 1.0.0-format vault, so the
+    vault stayed in WAL mode. The message must name a command, and that
+    command must switch both kinds of vault to a rollback journal.
+    """
+    import re
+
+    import agent_vault.db as db_module
+    from tests.helpers import copy_fixture, run_cli
+
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    if kind == "opened by 1.0.0":
+        assert run_cli("migrate", str(root)).returncode == 0
+        _switch_to_wal(root)
+    assert _journal_bytes(root) == (2, 2)
+
+    def unable(*args: object, **kwargs: object) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("unable to open database file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_module.sqlite3, "connect", unable)
+        patch.setattr(db_module.os, "access", lambda path, mode: False)
+        with pytest.raises(RepositoryError) as refused:
+            fetch_state(root)
+    named = re.findall(r"`agent-vault ([a-z-]+)`", str(refused.value))
+    assert named, str(refused.value)
+    for command in named:
+        result = run_cli(command, str(root))
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert _journal_bytes(root) == (1, 1)
+    assert run_cli("verify", str(root)).returncode == 0
+
+
+def test_forget_does_not_upgrade_a_1_0_0_vault(tmp_path: Path) -> None:
+    """Review 10 H1: the documents say so; `forget` must work where the upgrade refuses."""
+    import json
+
+    from tests.helpers import copy_fixture, run_cli
+
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    listed = json.loads(run_cli("fetch", str(root)).stdout)["memories"]
+    result = run_cli("forget", "--path", str(root), listed[0]["id"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    status = json.loads(run_cli("status", str(root)).stdout)
+    assert status["migration_needed"] is True
+    assert _journal_bytes(root) == (2, 2)
+
+
+@pytest.mark.parametrize("command", ["record", "repair", "rotate-key", "forget", "migrate"])
+def test_a_vault_that_1_0_0_switched_to_wal_gets_its_rollback_journal_back(
+    project: Path, command: str
+) -> None:
+    """Review 9 G2: every 1.0.0 command sets WAL mode before it refuses a 2.0 vault.
+
+    A WAL database cannot be read from read-only storage; the next command
+    that takes the exclusive lock must switch it back.
+    """
+    from agent_vault.lifecycle import forget, migrate, rotate_key, verify
+
+    _switch_to_wal(project)
+
+    if command == "record":
+        add_memory(project, make_memory())
+    elif command == "repair":
+        verify(project, repair=True)
+    elif command == "forget":
+        forget(project, add_memory(project, make_memory()).id)
+        _switch_to_wal(project)
+        forget(project, add_memory(project, make_memory()).id)
+    elif command == "migrate":
+        assert migrate(project)["status"] == "already-current"
+    else:
+        rotate_key(project)
+    assert _journal_bytes(project) == (1, 1)
+    assert sorted(path.name for path in repository_dir(project).iterdir() if "-" in path.name) == []
+    assert verify(project)["status"] == "ok"
+
+
+def test_a_network_path_becomes_a_uri_sqlite_accepts() -> None:
+    """Review 9 G1: `\\\\server\\share\\...` gave `file://server/share/...`.
+
+    SQLite refuses a URI with a host unless it was built with
+    SQLITE_ALLOW_URI_AUTHORITY, which Python's Windows build is not, so every
+    command failed on a vault or backup destination on a network share. The
+    host belongs in the path, after an empty authority.
+    """
+    from pathlib import PureWindowsPath
+
+    uri = db._uri(PureWindowsPath(r"\\nas\backups\project\.agentvault\context.db"), "rw")
+    assert uri == "file:////nas/backups/project/.agentvault/context.db?mode=rw"
+    assert db._uri(PureWindowsPath(r"C:\a b\%x#\context.db"), "ro") == (
+        "file:///C:/a%20b/%25x%23/context.db?mode=ro"
+    )
+    with pytest.raises(sqlite3.OperationalError) as refused:
+        sqlite3.connect(uri, uri=True).close()
+    assert "authority" not in str(refused.value)
+
+
+@pytest.mark.skipif(not IS_WINDOWS, reason="Windows network paths")
+def test_a_vault_and_a_backup_on_a_network_path_work(tmp_path: Path) -> None:
+    """Review 9 G1, for real: the temporary folder reached through `\\\\localhost\\C$\\...`."""
+    import json
+
+    from tests.helpers import run_cli
+
+    unc = Path(rf"\\localhost\{tmp_path.drive[0]}$" + str(tmp_path)[len(tmp_path.drive) :])
+    if not unc.is_dir():
+        pytest.skip("the administrative share is not reachable here")
+    project = unc / "project"
+    project.mkdir()
+    assert run_cli("init", str(project)).returncode == 0
+    recorded = run_cli("record", "kept on a share", "--path", str(project))
+    assert recorded.returncode == 0, recorded.stderr
+    archive = unc / "out" / "vault.zip"
+    backed_up = run_cli("backup", str(archive), "--path", str(project))
+    assert backed_up.returncode == 0, backed_up.stderr
+    restored = run_cli("restore", str(archive), "--path", str(unc / "restored"))
+    assert restored.returncode == 0, restored.stderr
+    fetched = run_cli("fetch", str(unc / "restored"))
+    assert fetched.returncode == 0, fetched.stderr
+    assert [m["content"] for m in json.loads(fetched.stdout)["memories"]] == ["kept on a share"]
+    verified = run_cli("verify", str(project))
+    assert verified.returncode == 0, verified.stderr

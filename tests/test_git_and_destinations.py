@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -69,6 +72,33 @@ def test_tracked_vault_files_produce_a_warning(tmp_path: Path) -> None:
         assert result.returncode == 0
         assert "Git already tracks" in result.stderr
         assert "rotate-key protects only future data" in result.stderr
+
+
+@needs_git
+def test_the_tracked_files_warning_names_a_command_that_removes_them(tmp_path: Path) -> None:
+    """Review 10 H2: the warning suggested `git rm -r --cached .agentvault` for a tracked
+    `.agentvault.zip` backup (which holds the key), and flagged unrelated `.agentvaultrc`."""
+    import shlex
+
+    _git(tmp_path, "init", "-q")
+    assert run_cli("init", str(tmp_path)).returncode == 0
+    backup = run_cli("backup", str(tmp_path / ".agentvault.zip"), "--path", str(tmp_path))
+    assert backup.returncode == 0, backup.stderr
+    (tmp_path / ".agentvaultrc").write_text("not a vault file\n")
+    _git(tmp_path, "add", "-f", ".agentvault.zip", ".agentvaultrc", ".agentvault/context.key")
+    status = run_cli("status", str(tmp_path))
+    assert json.loads(status.stdout)["git_tracked_files"] == [
+        ".agentvault.zip",
+        ".agentvault/context.key",
+    ]
+    command = status.stderr.split("Remove them from the index with '", 1)[1].split("'", 1)[0]
+    words = shlex.split(command, posix=not IS_WINDOWS)
+    assert words[:2] == ["git", "rm"]
+    _git(tmp_path, *words[1:])
+    remaining = subprocess.run(
+        ["git", "-C", str(tmp_path), "ls-files"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert remaining == [".agentvaultrc"]
 
 
 @needs_git
@@ -366,7 +396,12 @@ def test_a_second_backup_leaves_a_slow_first_backup_alone(tmp_path: Path) -> Non
 
 
 def test_another_vault_under_another_name_is_not_a_backup_destination(tmp_path: Path) -> None:
-    """A bind mount or share can show another project's vault under any name."""
+    """A bind mount or share can show another project's vault under any name.
+
+    A backup must never replace that vault's key or database. Writing a new
+    archive next to such files (beside an extracted backup, say) is allowed:
+    it replaces nothing.
+    """
     root = tmp_path / "project"
     other = tmp_path / "other"
     for directory in (root, other):
@@ -378,28 +413,47 @@ def test_another_vault_under_another_name_is_not_a_backup_destination(tmp_path: 
         (mounted / name).write_bytes((other / ".agentvault" / name).read_bytes())
     key_before = (mounted / "context.key").read_bytes()
 
-    for target in (mounted / "context.key", mounted / "nested" / "vault.zip"):
-        result = run_cli("backup", str(target), "--path", str(root), "--force")
-        assert result.returncode == 1, (target, result.stdout)
+    for name in ("context.key", "context.db"):
+        result = run_cli("backup", str(mounted / name), "--path", str(root), "--force")
+        assert result.returncode == 1, (name, result.stdout)
         assert "inside an Agent-Vault directory" in result.stderr
     assert (mounted / "context.key").read_bytes() == key_before
-    (tmp_path / "elsewhere").mkdir()
-    (tmp_path / "elsewhere" / "context.db").write_bytes(b"another program's database")
-    allowed = run_cli("backup", str(tmp_path / "elsewhere" / "vault.zip"), "--path", str(root))
-    assert allowed.returncode == 0, allowed.stderr
+
+    extracted = tmp_path / "home" / "backups"  # an archive unpacked in place
+    extracted.mkdir(parents=True)
+    for name in ("context.db", "context.key"):
+        (extracted / name).write_bytes(b"from an extracted archive")
+    for target in (extracted / "second.zip", extracted / "nested" / "third.zip"):
+        allowed = run_cli("backup", str(target), "--path", str(root))
+        assert allowed.returncode == 0, (target, allowed.stderr)
 
 
 @pytest.mark.skipif(git is None, reason="git is not installed")
-def test_an_interrupted_1_0_0_restore_is_ignored_before_it_is_repaired(tmp_path: Path) -> None:
-    """With no .agentvault, every command stops at the leftovers; they must still be ignored."""
+@pytest.mark.parametrize("command", ["fetch", "status", "init", "restore"])
+def test_an_interrupted_1_0_0_restore_is_ignored_before_it_is_repaired(
+    tmp_path: Path, command: str
+) -> None:
+    """With no .agentvault, commands stop at the leftovers; they must still be ignored."""
+    from tests.helpers import fixture_archive
+
     root = copy_fixture("restore-crash", tmp_path / "project")
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     for leftover in root.iterdir():
         gitignore = leftover / ".gitignore"
         if leftover.name.startswith(".agentvault.") and gitignore.exists():
             gitignore.unlink()
-    refused = run_cli("fetch", str(root))
-    assert refused.returncode == 1 and "interrupted restore" in refused.stderr
+    args = {
+        "fetch": ["fetch", str(root)],
+        "status": ["status", str(root)],
+        "init": ["init", str(root)],
+        "restore": [
+            "restore",
+            str(fixture_archive("backup-v1", tmp_path / "archive.zip")),
+            "--path",
+            str(root),
+        ],
+    }[command]
+    run_cli(*args)
     subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
     staged = subprocess.run(
         ["git", "-C", str(root), "diff", "--cached", "--name-only"],
@@ -408,3 +462,486 @@ def test_an_interrupted_1_0_0_restore_is_ignored_before_it_is_repaired(tmp_path:
         check=True,
     ).stdout
     assert ".agentvault" not in staged, staged
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX symlink race")
+def test_a_directory_swapped_for_a_link_during_removal_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cleanup can run in a folder other users can write to (a backup in /tmp).
+
+    Another user plants a directory, lets it be listed, then replaces it with
+    a link to the victim's files. The deletion must not continue through it.
+    """
+    from agent_vault import fs
+
+    victim = tmp_path / "victim"
+    (victim / "keep").mkdir(parents=True)
+    (victim / "secret.txt").write_text("keep me")
+    (victim / "keep" / "id_rsa").write_text("keep me too")
+    planted = tmp_path / "shared" / ".backup.zip.0123456789abcdef.tmp"
+    (planted / "sub").mkdir(parents=True)
+    (planted / "sub" / "secret.txt").write_text("bait")
+
+    real_unlink = os.unlink
+    swapped: list[bool] = []
+
+    def swap_after_listing(path: object, *args: object, **kwargs: object) -> None:
+        if not swapped and os.path.basename(os.fspath(path)) == "secret.txt":  # type: ignore[arg-type]
+            swapped.append(True)  # the attacker swaps once
+            shutil.rmtree(planted / "sub")
+            (planted / "sub").symlink_to(victim, target_is_directory=True)
+        real_unlink(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "unlink", swap_after_listing)
+    try:
+        fs.remove_tree(planted)
+    except OSError:
+        pass
+    monkeypatch.setattr(os, "unlink", real_unlink)
+    assert swapped, "the swap did not happen"
+    assert (victim / "secret.txt").read_text() == "keep me"
+    assert (victim / "keep" / "id_rsa").read_text() == "keep me too"
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="POSIX path lengths")
+def test_a_very_deep_tree_is_refused_without_a_crash(tmp_path: Path) -> None:
+    """A planted tree deeper than Python's recursion limit must not crash a backup."""
+    from agent_vault import fs
+
+    deep = tmp_path / "deep"
+    deep.mkdir()
+    fd = os.open(deep, os.O_RDONLY)
+    try:
+        for _ in range(1100):  # deeper than the default recursion limit
+            os.mkdir("d", dir_fd=fd)
+            child = os.open("d", os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    finally:
+        os.close(fd)
+    with pytest.raises(OSError):
+        fs.remove_tree(deep)
+
+
+def test_cleanup_never_creates_a_lock_file(tmp_path: Path) -> None:
+    """A lock file created by cleanup in a directory being deleted would stop its removal."""
+    from agent_vault.errors import AgentVaultError
+    from agent_vault.locking import VaultLock
+
+    directory = tmp_path / "workspace"
+    directory.mkdir()
+    with pytest.raises(AgentVaultError):
+        VaultLock(directory, exclusive=True, timeout=0, create=False).acquire()
+    assert not (directory / ".operation.lock").exists()
+
+
+def test_a_published_backup_is_not_reported_as_failed_by_its_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    from agent_vault import fs
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    real_remove = fs.remove_tree
+
+    def busy(path: Path) -> None:
+        if ".tmp" in path.name or ".snapshot-" in path.name:
+            raise OSError(errno.ENOTEMPTY, "another process created a file here")
+        real_remove(path)
+
+    monkeypatch.setattr(fs, "remove_tree", busy)
+    destination = tmp_path / "out" / "vault.zip"
+    destination.parent.mkdir()
+    assert backup(root, destination)["status"] == "backed-up"
+    assert destination.is_file()
+
+
+def test_backups_work_where_the_destination_cannot_lock_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Some network file systems refuse locks; a backup there must still work."""
+    from agent_vault import locking
+    from agent_vault.errors import RepositoryError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "share" / "vault.zip"
+    destination.parent.mkdir()
+    real_acquire = locking.VaultLock.acquire
+
+    def no_locks_on_the_share(self: locking.VaultLock) -> None:
+        if destination.parent in self.storage.parents or self.storage.parent == destination.parent:
+            raise RepositoryError("Unable to acquire the Agent-Vault operation lock: not supported")
+        real_acquire(self)
+
+    monkeypatch.setattr(locking.VaultLock, "acquire", no_locks_on_the_share)
+    assert backup(root, destination)["status"] == "backed-up"
+    assert destination.is_file()
+
+
+def test_backup_cleanup_never_deletes_folders_it_did_not_create(tmp_path: Path) -> None:
+    """Only names a backup really creates are removed, not look-alikes of the user's."""
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    out = tmp_path / "out"
+    mine = out / ".vault.zip.snapshot-daily" / "photos"
+    mine.mkdir(parents=True)
+    (mine / "img1.txt").write_text("not Agent-Vault's")
+    old = 1_000_000_000
+    for path in (mine / "img1.txt", mine, mine.parent):
+        os.utime(path, (old, old))
+    assert run_cli("backup", str(out / "vault.zip"), "--path", str(root)).returncode == 0
+    assert (mine / "img1.txt").read_text() == "not Agent-Vault's"
+
+
+def test_vault_file_names_are_refused_in_any_letter_case(tmp_path: Path) -> None:
+    """On a case-insensitive file system "Context.Key" is the vault's key."""
+    root = tmp_path / "project"
+    other = tmp_path / "other"
+    for directory in (root, other):
+        directory.mkdir()
+        assert run_cli("init", str(directory)).returncode == 0
+    mounted = tmp_path / "mnt"  # the other vault's files under another name
+    mounted.mkdir()
+    for name in ("context.db", "context.key"):
+        (mounted / name).write_bytes((other / ".agentvault" / name).read_bytes())
+    for name in ("Context.Key", "CONTEXT.DB", "context.db-WAL", "Context.Key.Pending"):
+        result = run_cli("backup", str(mounted / name), "--path", str(root), "--force")
+        assert result.returncode == 1, (name, result.stdout)
+        assert "inside an Agent-Vault directory" in result.stderr
+
+
+def test_nothing_is_written_inside_a_vault_directory_seen_under_another_name(
+    tmp_path: Path,
+) -> None:
+    """A bind mount or share can show another project's vault directory under any name.
+
+    Its lock file tells it apart from an extracted backup, beside which new
+    archives may still be written.
+    """
+    root = tmp_path / "project"
+    other = tmp_path / "other"
+    for directory in (root, other):
+        directory.mkdir()
+        assert run_cli("init", str(directory)).returncode == 0
+        assert run_cli("record", "x", "--path", str(directory)).returncode == 0
+    seen = tmp_path / "share"
+    shutil.copytree(other / ".agentvault", seen)
+    (seen / "backups").mkdir(exist_ok=True)
+    for target in (seen / "new.zip", seen / "backups" / "pre-restore-x.zip"):
+        result = run_cli("backup", str(target), "--path", str(root), "--force")
+        assert result.returncode == 1, (target, result.stdout)
+        assert "inside an Agent-Vault directory" in result.stderr
+        assert not target.exists()
+
+    extracted = tmp_path / "unpacked"
+    extracted.mkdir()
+    for name in ("context.db", "context.key", "manifest.json"):
+        (extracted / name).write_bytes(b"from an extracted archive")
+    allowed = run_cli("backup", str(extracted / "again.zip"), "--path", str(root))
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def test_a_backup_never_replaces_an_archive_that_appeared_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without --force, a backup to the same path that finished first keeps its archive.
+
+    The other archive appears at the last moment: as this backup moves its
+    finished archive into place.
+    """
+    from agent_vault import fs
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "vault.zip"
+    real_step = fs.durable_step
+    armed = {"now": False}
+
+    def step(name: str) -> None:
+        if name == "backup.archive-written":
+            armed["now"] = True
+        real_step(name)
+
+    def racing(real: Any) -> Any:
+        def move(source: object, target: object, *args: Any, **kwargs: Any) -> Any:
+            if armed["now"] and Path(str(target)) == destination:
+                armed["now"] = False
+                destination.write_bytes(b"the other backup")
+            return real(source, target, *args, **kwargs)
+
+        return move
+
+    monkeypatch.setattr(fs, "durable_step", step)
+    for name in ("replace", "rename", "link"):
+        monkeypatch.setattr(os, name, racing(getattr(os, name)))
+    with pytest.raises(LifecycleError, match="already exists"):
+        backup(root, destination)
+    assert destination.read_bytes() == b"the other backup"
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="Windows publishes an archive with one rename")
+@pytest.mark.parametrize("code", [errno.ENOSYS, errno.EACCES, errno.EIO])
+def test_backups_work_where_hard_links_fail_for_any_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A FUSE file system without link() answers ENOSYS; no link error may stop a backup.
+
+    Automatic backups are published the same way, so a 1.0.0 vault on such a
+    file system must still migrate.
+    """
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup, migrate
+    from agent_vault.storage import initialize
+
+    def no_link(*args: object, **kwargs: object) -> None:
+        raise OSError(code, os.strerror(code))
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    legacy = copy_fixture("schema-1.1", tmp_path / "legacy")
+    destination = tmp_path / "out" / "vault.zip"
+    monkeypatch.setattr(os, "link", no_link)
+
+    assert backup(root, destination)["status"] == "backed-up"
+    with pytest.raises(LifecycleError, match="already exists"):
+        backup(root, destination)
+    assert migrate(legacy)["status"] == "migrated"
+    monkeypatch.undo()
+    assert not list(destination.parent.glob(".vault.zip.*"))
+    restored = run_cli("restore", str(destination), "--path", str(tmp_path / "restored"))
+    assert restored.returncode == 0, restored.stderr
+
+
+def _deny_inside(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make every entry inside ``folder`` unreadable, as when another account owns it."""
+
+    def guarded(function: Any) -> Any:
+        def call(path: Any, *args: Any, **kwargs: Any) -> Any:
+            inside = isinstance(path, (str, bytes, os.PathLike)) and (
+                Path(os.fsdecode(path)).parent == folder
+            )
+            if inside:
+                raise PermissionError(errno.EACCES, "Permission denied", os.fsdecode(path))
+            return function(path, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "lstat", guarded(os.lstat))
+    monkeypatch.setattr(os, "stat", guarded(os.stat))
+
+
+@pytest.mark.parametrize("killed_backup", [False, True], ids=["one-link", "killed-backup-link"])
+def test_a_folder_that_cannot_be_searched_does_not_block_a_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, killed_backup: bool
+) -> None:
+    """Review 8 F1: a workspace-like folder that another account owns (in /tmp, a public folder)."""
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "out" / "x.zip"
+    assert backup(root, destination)["status"] == "backed-up"
+    if killed_backup:
+        workspace = destination.parent / ".x.zip.fedcba9876543210.tmp"
+        workspace.mkdir()
+        os.link(destination, workspace / "x.zip")
+    blocked = destination.parent / ".x.zip.0123456789abcdef.tmp"
+    blocked.mkdir()
+    _deny_inside(monkeypatch, blocked)
+
+    assert backup(root, destination, overwrite=True)["status"] == "backed-up"
+    with pytest.raises(LifecycleError, match="already exists"):
+        backup(root, destination)
+
+
+@pytest.mark.skipif(
+    IS_WINDOWS or os.geteuid() == 0, reason="needs POSIX permissions that apply to this user"
+)
+def test_a_folder_that_cannot_be_searched_does_not_block_a_backup_for_real(tmp_path: Path) -> None:
+    """Review 8 F1, with real permissions (CI runs as an ordinary user)."""
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    destination = tmp_path / "out" / "x.zip"
+    assert run_cli("backup", str(destination), "--path", str(root)).returncode == 0
+    blocked = destination.parent / ".x.zip.0123456789abcdef.tmp"
+    blocked.mkdir(mode=0o000)
+    try:
+        forced = run_cli("backup", str(destination), "--force", "--path", str(root))
+        assert forced.returncode == 0, forced.stderr
+        again = run_cli("backup", str(destination), "--path", str(root))
+        assert again.returncode == 1 and "already exists" in again.stderr, again.stderr
+    finally:
+        blocked.chmod(0o700)
+
+
+def test_a_temporary_link_removed_during_the_check_does_not_block_a_forced_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 8 F4: another backup removes its temporary link while this one counts links."""
+    from agent_vault import lifecycle
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "out" / "x.zip"
+    assert lifecycle.backup(root, destination)["status"] == "backed-up"
+    temporary = destination.parent / ".x.zip.fedcba9876543210.tmp" / "x.zip"
+    temporary.parent.mkdir()
+    os.link(destination, temporary)
+    count = lifecycle._links_in_own_workspaces
+
+    def racing(path: Path) -> int:
+        if temporary.exists():
+            temporary.unlink()  # the other backup finishes publishing just now
+        return count(path)
+
+    monkeypatch.setattr(lifecycle, "_links_in_own_workspaces", racing)
+    assert lifecycle.backup(root, destination, overwrite=True)["status"] == "backed-up"
+
+
+def test_a_refused_backup_creates_no_folders(tmp_path: Path) -> None:
+    """Review 8 F3: 1.0.0 checked the vault before creating the destination's folders."""
+    elsewhere = tmp_path / "not-a-vault"
+    elsewhere.mkdir()
+    target = tmp_path / "se" / "out" / "deep" / "x.zip"
+    result = run_cli("backup", str(target), "--path", str(elsewhere))
+    assert result.returncode == 1, result.stderr
+    assert not (tmp_path / "se").exists()
+
+
+def test_what_a_killed_1_0_0_backup_left_is_removed_or_reported(tmp_path: Path) -> None:
+    """Review 8 F2: 1.0.0 left `.x.zip.<32 hex>.tmp` and `agent-vault-backup-*` beside the archive.
+
+    Both can hold the key. The temporary archive is named after the archive,
+    so a backup to it removes it once it is ten minutes old; the folder is not,
+    so the backup only reports it.
+    """
+    root = tmp_path / "project"
+    root.mkdir()
+    assert run_cli("init", str(root)).returncode == 0
+    destination = tmp_path / "out" / "x.zip"
+    destination.parent.mkdir()
+    stale_archive = destination.parent / f".x.zip.{'a' * 32}.tmp"
+    fresh_archive = destination.parent / f".x.zip.{'b' * 32}.tmp"
+    folder = destination.parent / "agent-vault-backup-k3x_9q2z"
+    folder.mkdir()
+    for path in (stale_archive, fresh_archive, folder / "context.db", folder / "context.key"):
+        path.write_bytes(b"left by 1.0.0")
+    hour_ago = time.time() - 3600
+    for path in (stale_archive, folder / "context.db", folder / "context.key", folder):
+        os.utime(path, (hour_ago, hour_ago))
+
+    result = run_cli("backup", str(destination), "--path", str(root))
+    assert result.returncode == 0, result.stderr
+    assert not stale_archive.exists()
+    assert fresh_archive.exists()  # a 1.0.0 backup may still be writing it
+    assert (folder / "context.key").exists()  # not named after this archive: not ours to delete
+    warnings = json.loads(result.stdout)["warnings"]
+    assert any(folder.name in warning and "key" in warning for warning in warnings), warnings
+    assert folder.name in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name", [".agentvault.zip", ".agentvault.bak/vault.zip", ".AgentVault.old/x.zip"]
+)
+def test_a_backup_may_be_named_like_the_vault_folder(tmp_path: Path, name: str) -> None:
+    """Review 9 G4: only `.agentvault` and its leftover folders are vault places.
+
+    1.0.0 accepted `.agentvault.zip`; 1.1 refused every name that started
+    with `.agentvault.`, including the archive's own name.
+    """
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    destination = tmp_path / "out" / name
+    assert backup(root, destination)["status"] == "backed-up"
+    assert run_cli("restore", str(destination), "--path", str(tmp_path / "back")).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "folder",
+    [
+        ".agentvault",
+        ".AGENTVAULT",
+        ".agentvault.tmp-1a2b",
+        ".AgentVault.Previous-1a2b",
+        ".agentvault.restore-x",
+    ],
+)
+def test_a_backup_is_still_refused_inside_the_vault_and_its_leftovers(
+    tmp_path: Path, folder: str
+) -> None:
+    """The folders that hold a vault's key: its own and the ones a killed command leaves."""
+    from agent_vault.errors import LifecycleError
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    with pytest.raises(LifecycleError, match="inside an Agent-Vault directory"):
+        backup(root, tmp_path / "out" / folder / "x.zip")
+    assert not (tmp_path / "out").exists()
+
+
+def test_leftovers_in_another_letter_case_are_found_where_names_ignore_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review 9 G3: on Windows and macOS `Vault.zip` and `vault.zip` name the same file.
+
+    A backup killed while writing `Vault.zip` leaves `.Vault.zip.<hex>.tmp`,
+    which holds the key; a later backup typed as `vault.zip` must remove it.
+    One killed after linking leaves a second name for the archive in such a
+    folder; a forced backup must not take it for a vault file's link. (Run
+    here with the case-insensitive matching those systems get; inside the
+    folder, the link has the spelling a case-insensitive lookup finds.)
+    """
+    from agent_vault import lifecycle
+    from agent_vault.lifecycle import backup
+    from agent_vault.storage import initialize
+
+    monkeypatch.setattr(lifecycle, "NAMES_IGNORE_CASE", True, raising=False)
+    root = tmp_path / "project"
+    root.mkdir()
+    initialize(root)
+    out = tmp_path / "out"
+    out.mkdir()
+    destination = out / "vault.zip"
+
+    killed_writing = out / ".Vault.zip.0123456789abcdef.tmp"
+    killed_writing.mkdir()
+    (killed_writing / "Vault.zip").write_bytes(b"a partial archive with the key")
+    hour_ago = time.time() - 3600
+    for path in (killed_writing / "Vault.zip", killed_writing):
+        os.utime(path, (hour_ago, hour_ago))
+    assert backup(root, destination)["status"] == "backed-up"
+    assert not killed_writing.exists()
+
+    killed_linking = out / ".VAULT.ZIP.fedcba9876543210.tmp"
+    killed_linking.mkdir()
+    os.link(destination, killed_linking / "vault.zip")
+    assert backup(root, destination, overwrite=True)["status"] == "backed-up"

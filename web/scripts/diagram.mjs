@@ -63,17 +63,17 @@ export const PLATES = [
     label: "fetch",
     steps: [
       ["Shared lock", "Lock"],
-      ["Select by token", "Select"],
+      ["Select rows", "Select"],
       ["Decrypt, check id", "Decrypt"],
       ["Unlock", "Unlock"],
       ["Print JSON", "Print"],
     ],
     lanes: [
       { file: ".operation.lock", segments: [[0, 3, "shared with other readers", "shared", "held"]] },
-      { file: "context.db", segments: [[0, 3, "opened read-only", "read-only", "old"]] },
+      { file: "context.db", segments: [[0, 3, "read, writes refused (query_only)", "reading", "old"]] },
     ],
     crashes: [],
-    note: "A reader changes no memory, so killing it at any step leaves the vault as it was. Readers share the lock; a writer waits for all of them.",
+    note: "Rows come back newest first, by the second they were recorded, then by id; the kind and tag tokens are only used to filter with <code>--kind</code> and <code>--tag</code>. A reader changes no memory, so killing it at any step leaves the vault as it was. Readers share the lock; a writer waits for all of them.",
   },
   {
     id: "switch",
@@ -118,6 +118,46 @@ export const PLATES = [
       },
     ],
   },
+  {
+    id: "recover",
+    heading: "Recovery<span>run by the next command that writes, before its own work</span>",
+    label: "recovery",
+    steps: [
+      ["Exclusive lock", "Lock"],
+      ["Remove leftovers", "Clean"],
+      ["Open, roll back", "Open"],
+      ["Settle pending key", "Key"],
+      ["Its own command", "Run"],
+    ],
+    lanes: [
+      { file: ".operation.lock", segments: [[0, 5, "held exclusively", "exclusive", "held"]] },
+      { file: ".*.tmp, .staging-*", segments: [[0, 1, "left by a kill", "left", "old"]] },
+      { file: "context.db-journal", segments: [[0, 2, "old pages", "old", "old"]] },
+      {
+        file: "context.db",
+        segments: [
+          [0, 2, "partly written", "partial", "old"],
+          [2, 5, "as at the last commit", "committed", "new"],
+        ],
+      },
+      { file: "context.key.pending", segments: [[0, 3, "from a killed switch", "pending", "old"]] },
+      {
+        file: "context.key",
+        segments: [
+          [0, 3, "maybe the old key", "old?", "old"],
+          [3, 5, "the key the database needs", "needed", "new"],
+        ],
+      },
+    ],
+    crashes: [
+      {
+        letter: "A",
+        at: 2.5,
+        html: "Killed during recovery: each step can run again, so the next writer starts over and reaches the same state.",
+      },
+    ],
+    note: "SQLite rolls the journal back for whichever command opens the database first. The pending key is renamed into place if the database was switched to it, and deleted if not. Readers do not run the other steps: a reader uses the pending key if the database needs it. <code>verify --repair</code> runs the same steps and also rebuilds the search index.",
+  },
 ];
 
 /** @param {string} value */
@@ -152,7 +192,9 @@ function description(plate) {
  */
 function svg(plate, mode) {
   const wide = mode === "wide";
-  const width = wide ? 840 : 340;
+  // The narrow drawing is 312 wide so that, drawn 288 px wide at 320 px, its
+  // smallest text is still 10.5 px.
+  const width = wide ? 840 : 312;
   const labelWidth = wide ? 176 : 0;
   const stepSize = wide ? 13 : 12;
   const segSize = wide ? 12.5 : 11.5;
@@ -176,10 +218,16 @@ function svg(plate, mode) {
     const cx = x(crash.at);
     parts.push(`<line class="dg-crash" x1="${cx}" y1="${top - 4}" x2="${cx}" y2="${markerTop}"/>`);
   }
+  /** @type {string[]} */
+  const labels = [];
   plate.lanes.forEach((lane, index) => {
     const y = top + index * laneGap + fileGap;
     const fileY = wide ? y + bar / 2 + 4.5 : y - 6;
-    parts.push(`<text class="dg-file" x="0" y="${fileY}" font-size="${wide ? 13 : 12}">${escapeXml(lane.file)}</text>`);
+    const fileSize = wide ? 13 : 12;
+    // Narrow labels sit above their row, where ticks and rules cross: they get
+    // a background and are drawn last, so no line runs through a name.
+    if (!wide) labels.push(`<rect class="dg-label-bg" x="0" y="${fileY - fileSize + 1}" width="${textWidth(lane.file, fileSize) + 4}" height="${fileSize + 4}"/>`);
+    labels.push(`<text class="dg-file" x="0" y="${fileY}" font-size="${fileSize}">${escapeXml(lane.file)}</text>`);
     parts.push(`<line class="dg-lane" x1="${labelWidth}" y1="${y + bar / 2}" x2="${width}" y2="${y + bar / 2}"/>`);
     for (const [from, to, long, short, kind] of lane.segments) {
       const x1 = x(from) + 1.5;
@@ -195,6 +243,7 @@ function svg(plate, mode) {
     const sx = x(plate.switchAt);
     parts.push(`<line class="dg-switch" x1="${sx}" y1="${top - 10}" x2="${sx}" y2="${lanesBottom}"/>`);
   }
+  parts.push(...labels);
   for (const crash of plate.crashes) {
     const cx = x(crash.at);
     parts.push(`<rect class="dg-marker" x="${cx - 10}" y="${markerTop}" width="20" height="20"/>`);
@@ -207,9 +256,10 @@ function svg(plate, mode) {
 /** The whole figure: one plate per path, each with what a kill at each marked point leaves. */
 export function renderPaths() {
   const plates = PLATES.map((plate) => {
-    const notes = plate.crashes.length
+    const crashes = plate.crashes.length
       ? `<ol class="dg-notes">${plate.crashes.map((crash) => `<li><b>${crash.letter}</b><span>${crash.html}</span></li>`).join("")}</ol>`
-      : `<p class="dg-note">${escapeXml(plate.note || "")}</p>`;
+      : "";
+    const notes = `${crashes}${plate.note ? `<p class="dg-note">${plate.note}</p>` : ""}`;
     return `<div class="plate" id="path-${plate.id}">
 <h3 class="plate-title">${plate.heading}</h3>
 ${svg(plate, "wide")}${svg(plate, "narrow")}

@@ -35,7 +35,7 @@ from .archive import (
 )
 from .crypto import derive_keys, generate_key, index_token, load_key, search_token
 from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
-from .gitguard import TRACKED_WARNING, exposed_to_git, tracked_vault_files
+from .gitguard import exposed_to_git, tracked_vault_files, tracked_warning
 from .legacy import recover_restore
 from .locking import LOCK_FILENAME, VaultLock
 from .output import shell_command
@@ -116,7 +116,7 @@ def _mode(path: Path) -> str:
 
 def _git_warnings(root: Path) -> tuple[list[str], list[str]]:
     tracked = tracked_vault_files(root) or []
-    warnings = [TRACKED_WARNING.format(files=", ".join(tracked[:5]))] if tracked else []
+    warnings = [tracked_warning(tracked)] if tracked else []
     return tracked, warnings
 
 

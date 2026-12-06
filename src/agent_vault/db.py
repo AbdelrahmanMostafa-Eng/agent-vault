@@ -63,8 +63,8 @@ def _translate_at(exc: sqlite3.Error, path: Path) -> AgentVaultError:
             "The Agent-Vault database cannot be opened from storage that is read-only for "
             "you. A vault in the Agent-Vault 1.0.0 format, or one an Agent-Vault 1.0.0 "
             "client has opened, uses SQLite's write-ahead log and needs write access to its "
-            "folder; open it once where it is writable, and the first write switches it to "
-            "a format that can be read from read-only storage"
+            "folder; open it once where it is writable and run `agent-vault migrate`, which "
+            "switches it to a format that can be read from read-only storage"
         )
     return translate(exc)
 

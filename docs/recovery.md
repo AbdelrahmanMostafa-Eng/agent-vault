@@ -156,5 +156,5 @@ no 1.0.0 backup is running.
 1.0.0 also had a defect where `rotate-key` kept the search tokens computed with
 the old key, so `fetch --kind` and `fetch --tag` returned nothing afterwards.
 Version 1.1 reads such vaults correctly (it filters 1.0.0-format vaults by
-decrypting), `verify` reports the stale index, and `verify --repair` (or any
-write, which upgrades the format) rebuilds it.
+decrypting), `verify` reports the stale index, and `verify --repair` (or
+`migrate`, `record` or `rotate-key`, which upgrade the format) rebuilds it.

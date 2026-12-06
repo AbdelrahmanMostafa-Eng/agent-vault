@@ -75,6 +75,33 @@ def test_tracked_vault_files_produce_a_warning(tmp_path: Path) -> None:
 
 
 @needs_git
+def test_the_tracked_files_warning_names_a_command_that_removes_them(tmp_path: Path) -> None:
+    """Review 10 H2: the warning suggested `git rm -r --cached .agentvault` for a tracked
+    `.agentvault.zip` backup (which holds the key), and flagged unrelated `.agentvaultrc`."""
+    import shlex
+
+    _git(tmp_path, "init", "-q")
+    assert run_cli("init", str(tmp_path)).returncode == 0
+    backup = run_cli("backup", str(tmp_path / ".agentvault.zip"), "--path", str(tmp_path))
+    assert backup.returncode == 0, backup.stderr
+    (tmp_path / ".agentvaultrc").write_text("not a vault file\n")
+    _git(tmp_path, "add", "-f", ".agentvault.zip", ".agentvaultrc", ".agentvault/context.key")
+    status = run_cli("status", str(tmp_path))
+    assert json.loads(status.stdout)["git_tracked_files"] == [
+        ".agentvault.zip",
+        ".agentvault/context.key",
+    ]
+    command = status.stderr.split("Remove them from the index with '", 1)[1].split("'", 1)[0]
+    words = shlex.split(command, posix=not IS_WINDOWS)
+    assert words[:2] == ["git", "rm"]
+    _git(tmp_path, *words[1:])
+    remaining = subprocess.run(
+        ["git", "-C", str(tmp_path), "ls-files"], capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert remaining == [".agentvaultrc"]
+
+
+@needs_git
 def test_backup_inside_a_work_tree_warns(tmp_path: Path) -> None:
     _git(tmp_path, "init", "-q")
     assert run_cli("init", str(tmp_path)).returncode == 0

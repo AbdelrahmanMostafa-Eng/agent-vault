@@ -28,8 +28,16 @@ export function escapeHtml(value) {
 /** Length as read, counting each character reference as one character. @param {string} text */
 const readLength = (text) => text.replace(/&(?:[a-z]+|#\d+);/g, "x").length;
 
-/** @param {string} word escaped text without spaces */
-const keepWord = (word) => (readLength(word) <= SHORT_WORD ? `<span class="nw">${word}</span>` : word);
+/** @param {string} piece escaped text without spaces */
+const keepPiece = (piece) => (readLength(piece) <= SHORT_WORD ? `<span class="nw">${piece}</span>` : piece);
+
+/**
+ * A long word, such as `{init,record,...}`, may break only after a comma or a
+ * bar, so the names in it stay whole.
+ * @param {string} word escaped text without spaces
+ */
+const keepWord = (word) =>
+  readLength(word) <= SHORT_WORD ? keepPiece(word) : word.split(/(?<=[,|])/).map(keepPiece).join("<wbr>");
 
 /**
  * Keep each short word of escaped markup on one line; tags are left alone.

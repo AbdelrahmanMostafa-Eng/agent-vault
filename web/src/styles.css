@@ -165,7 +165,7 @@ main.wrap {
 .wordmark span {
   font-weight: 400;
   color: var(--ink-2);
-  margin-left: 8px;
+  margin-left: 4px;
   font-size: 15.5px;
 }
 
@@ -559,7 +559,12 @@ td:first-child {
   color: var(--ink-2);
 }
 
-/* JSON lines wrap with a hanging indent rather than being cut off. */
+/* JSON lines wrap with a hanging indent rather than being cut off; the
+   newlines between them are for reading without the stylesheet. */
+.peek-code.peek-json {
+  white-space: normal;
+}
+
 .peek-json .ln {
   display: block;
   white-space: pre-wrap;
@@ -785,7 +790,6 @@ pre.json .ln {
    like the bytes around them. */
 
 .hex a.f {
-  color: inherit;
   text-decoration-line: none;
 }
 

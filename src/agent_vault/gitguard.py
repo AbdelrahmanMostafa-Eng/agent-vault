@@ -18,6 +18,7 @@ reported.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -65,7 +66,7 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] | Non
 
 def tracked_vault_files(root: Path) -> list[str] | None:
     """List vault paths under ``root`` that are in the Git index, or ``None`` if unknown."""
-    result = _git(["ls-files", "-z", "--cached", "--", ".agentvault*"], root)
+    result = _git(["ls-files", "-z", "--cached", "--", ".agentvault", ".agentvault.*"], root)
     if result is None or result.returncode != 0:
         return None
     return sorted(item for item in result.stdout.decode("utf-8", "replace").split("\0") if item)
@@ -84,6 +85,14 @@ def exposed_to_git(path: Path) -> bool:
 TRACKED_WARNING = (
     "Git already tracks Agent-Vault files ({files}). Anyone with the repository history can "
     "decrypt the memories committed with that key. Remove them from the index with "
-    "'git rm -r --cached .agentvault', and treat the key as exposed: rotate-key protects "
+    "'{command}', and treat the key as exposed: rotate-key protects "
     "only future data, not copies already committed."
 )
+
+
+def tracked_warning(tracked: list[str]) -> str:
+    """The warning for ``tracked``, naming a command that removes exactly those paths."""
+    tops = sorted({item.split("/", 1)[0] for item in tracked})
+    words = ["git", "rm", "-r", "--cached", "--", *tops]
+    command = subprocess.list2cmdline(words) if sys.platform == "win32" else shlex.join(words)
+    return TRACKED_WARNING.format(files=", ".join(tracked[:5]), command=command)

@@ -22,7 +22,7 @@ from typing import NoReturn
 
 from . import __version__, fs
 from .errors import AgentVaultError, UsageError, ValidationError, describe_os_error
-from .gitguard import TRACKED_WARNING, tracked_vault_files
+from .gitguard import tracked_vault_files, tracked_warning
 from .lifecycle import backup, forget, migrate, restore, rotate_key, status, verify
 from .models import MEMORY_KINDS, SENSITIVITY_LEVELS, Memory, utc_now
 from .output import emit_error, emit_json, emit_warning
@@ -249,7 +249,7 @@ def _memory_content(args: argparse.Namespace) -> str:
 def _warn_if_tracked(root: Path) -> None:
     tracked = tracked_vault_files(root)
     if tracked:
-        emit_warning(TRACKED_WARNING.format(files=", ".join(tracked[:5])))
+        emit_warning(tracked_warning(tracked))
 
 
 def _emit_with_warnings(result: dict[str, object]) -> None:

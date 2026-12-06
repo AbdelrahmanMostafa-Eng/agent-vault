@@ -74,8 +74,9 @@ SQLite cannot open it read-only because it uses SQLite's write-ahead log: it is
 still in the Agent-Vault 1.0.0 format, or an Agent-Vault 1.0.0 command opened
 it (1.0.0 switches every vault it opens to that mode, even one it then refuses).
 Some such vaults can be read there, others cannot. Open it once where it is
-writable (any command creates the lock file; the first write upgrades the format
-and switches the journal back), or work on a writable copy.
+writable and run `agent-vault migrate` (any command creates the lock file;
+`migrate` upgrades the format and switches the journal back), or work on a
+writable copy. `forget` does not upgrade a vault, so it does not help here.
 
 ## Concurrency
 

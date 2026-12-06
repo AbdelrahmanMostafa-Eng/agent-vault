@@ -12,8 +12,8 @@ moves to `2.0`; see "Upgrading" below.
 ### Upgrading from 1.0.0
 
 - Vaults and backup archives made by 1.0.0 keep working. Reading a 1.0.0 vault
-  does not upgrade it or change its memories. The first write, or `agent-vault migrate`, upgrades it to
-  internal schema 2.0 in one transaction, after writing a verified backup to
+  does not upgrade it or change its memories. `agent-vault migrate`, or the first `record`,
+  `rotate-key` or `verify --repair`, upgrades it to internal schema 2.0 in one transaction, after writing a verified backup to
   `.agentvault/backups/pre-migration-<1.0 or 1.1>-<time>.zip`.
 - Agent-Vault 1.0.0 cannot open an upgraded vault ("Database schema version
   2.0 is newer than this release"; its `verify` says "Unsupported database
@@ -187,6 +187,10 @@ These were found by independent reviews of the new code before release.
 - A vault that a 1.0.0 command had opened (and switched to SQLite's
   write-ahead log before refusing it) could no longer be read from read-only
   storage, and no later write switched it back. The next write now does.
+- The warning about vault files that Git tracks now suggests a `git rm --cached`
+  command naming exactly those files (it named `.agentvault` even for a tracked
+  `.agentvault.zip` backup), and no longer flags unrelated names such as
+  `.agentvaultrc`.
 - On Windows and macOS, `backup` finds what an interrupted backup to the same
   file left even when the path was typed in another letter case (it holds the
   key), and a forced backup no longer refuses the archive because of such a

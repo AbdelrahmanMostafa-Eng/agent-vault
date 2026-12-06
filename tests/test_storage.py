@@ -604,25 +604,89 @@ def _journal_bytes(root: Path) -> tuple[int, int]:
     return header[18], header[19]
 
 
-@pytest.mark.parametrize("command", ["record", "repair", "rotate-key"])
+def _switch_to_wal(root: Path) -> None:
+    """What every Agent-Vault 1.0.0 command does first."""
+    with closing(sqlite3.connect(database_path(root))) as connection:
+        assert connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
+    assert _journal_bytes(root) == (2, 2)
+
+
+@pytest.mark.parametrize("kind", ["1.0.0 format", "opened by 1.0.0"])
+def test_the_command_the_read_only_message_names_makes_the_vault_readable_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Review 10 H1: the message promised that "the first write" fixes such a vault.
+
+    `forget` is a write that does not upgrade a 1.0.0-format vault, so the
+    vault stayed in WAL mode. The message must name a command, and that
+    command must switch both kinds of vault to a rollback journal.
+    """
+    import re
+
+    import agent_vault.db as db_module
+    from tests.helpers import copy_fixture, run_cli
+
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    if kind == "opened by 1.0.0":
+        assert run_cli("migrate", str(root)).returncode == 0
+        _switch_to_wal(root)
+    assert _journal_bytes(root) == (2, 2)
+
+    def unable(*args: object, **kwargs: object) -> sqlite3.Connection:
+        raise sqlite3.OperationalError("unable to open database file")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db_module.sqlite3, "connect", unable)
+        patch.setattr(db_module.os, "access", lambda path, mode: False)
+        with pytest.raises(RepositoryError) as refused:
+            fetch_state(root)
+    named = re.findall(r"`agent-vault ([a-z-]+)`", str(refused.value))
+    assert named, str(refused.value)
+    for command in named:
+        result = run_cli(command, str(root))
+        assert result.returncode == 0, result.stdout + result.stderr
+    assert _journal_bytes(root) == (1, 1)
+    assert run_cli("verify", str(root)).returncode == 0
+
+
+def test_forget_does_not_upgrade_a_1_0_0_vault(tmp_path: Path) -> None:
+    """Review 10 H1: the documents say so; `forget` must work where the upgrade refuses."""
+    import json
+
+    from tests.helpers import copy_fixture, run_cli
+
+    root = copy_fixture("schema-1.0", tmp_path / "project")
+    listed = json.loads(run_cli("fetch", str(root)).stdout)["memories"]
+    result = run_cli("forget", "--path", str(root), listed[0]["id"])
+    assert result.returncode == 0, result.stdout + result.stderr
+    status = json.loads(run_cli("status", str(root)).stdout)
+    assert status["migration_needed"] is True
+    assert _journal_bytes(root) == (2, 2)
+
+
+@pytest.mark.parametrize("command", ["record", "repair", "rotate-key", "forget", "migrate"])
 def test_a_vault_that_1_0_0_switched_to_wal_gets_its_rollback_journal_back(
     project: Path, command: str
 ) -> None:
     """Review 9 G2: every 1.0.0 command sets WAL mode before it refuses a 2.0 vault.
 
-    A WAL database cannot be read from read-only storage, and the error there
-    promises that the first write fixes it; the next write must do so.
+    A WAL database cannot be read from read-only storage; the next command
+    that takes the exclusive lock must switch it back.
     """
-    from agent_vault.lifecycle import rotate_key, verify
+    from agent_vault.lifecycle import forget, migrate, rotate_key, verify
 
-    with closing(sqlite3.connect(database_path(project))) as connection:
-        assert connection.execute("PRAGMA journal_mode = WAL").fetchone()[0] == "wal"
-    assert _journal_bytes(project) == (2, 2)
+    _switch_to_wal(project)
 
     if command == "record":
         add_memory(project, make_memory())
     elif command == "repair":
         verify(project, repair=True)
+    elif command == "forget":
+        forget(project, add_memory(project, make_memory()).id)
+        _switch_to_wal(project)
+        forget(project, add_memory(project, make_memory()).id)
+    elif command == "migrate":
+        assert migrate(project)["status"] == "already-current"
     else:
         rotate_key(project)
     assert _journal_bytes(project) == (1, 1)

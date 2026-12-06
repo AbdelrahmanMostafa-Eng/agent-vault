@@ -2,7 +2,7 @@
 
 All notable changes to Agent-Vault are documented here.
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-06
 
 This release makes a vault safe to share between concurrent agents and safe to
 interrupt, keeps keys out of Git, and fixes data-loss and key-exposure defects

@@ -1,37 +1,35 @@
 # Quick start
 
-Agent-Vault keeps an AI agent's project memory (decisions, facts, constraints,
+Diarist keeps an AI agent's project memory (decisions, facts, constraints,
 to-dos, notes) in an encrypted SQLite database inside the project, at
-`.agentvault/`. Agents write with `agent-vault record` and read the whole state
-back as JSON with `agent-vault fetch`. There is no server, account or network
+`.diarist/`. Agents write with `diarist record` and read the whole state
+back as JSON with `diarist fetch`. There is no server, account or network
 access.
 
 ## Install
 
-Agent-Vault needs Python 3.10 or newer on Linux, macOS or Windows. It is not
-published on PyPI; install it from the Git repository. With
-[pipx](https://pipx.pypa.io/), which puts the `agent-vault` command on your
+Diarist needs Python 3.10 or newer on Linux, macOS or Windows. Install the repository version with
+[pipx](https://pipx.pypa.io/), which puts the `diarist` command on your
 `PATH` in its own environment:
 
 ```bash
-pipx install "git+https://github.com/AbdelrahmanMostafa-Eng/agent-vault.git"
+pipx install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
 ```
 
 Or into an existing virtual environment:
 
 ```bash
-python -m pip install "git+https://github.com/AbdelrahmanMostafa-Eng/agent-vault.git"
+python -m pip install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
 ```
 
 Both install the current `main` branch. To pin an exact version, append
-`@<commit>` to the URL. Do not run `pip install agent-vault`: no package by
-that name is published by this project, and a package with that name from
-anyone else would not be this software.
+`@<commit>` to the URL. If upgrading from Agent-Vault, stop the old clients and run
+`diarist migrate-name PATH` for each project.
 
 Check the installation:
 
 ```bash
-agent-vault --version
+diarist --version
 ```
 
 ## Create a vault
@@ -39,18 +37,18 @@ agent-vault --version
 Run this in the project's root directory:
 
 ```bash
-agent-vault init . --name "Checkout Service"
+diarist init . --name "Checkout Service"
 ```
 
-This creates `.agentvault/` with a new random key (`context.key`), the
+This creates `.diarist/` with a new random key (`context.key`), the
 database (`context.db`), a lock file and a `.gitignore` that makes Git ignore
 the whole directory. Nothing in it should ever be committed.
 
 ## Record memories
 
 ```bash
-agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
-agent-vault record "The service must stay usable offline" --kind constraint --tag architecture
+diarist record "Use SQLite for the local memory store" --kind decision --tag storage
+diarist record "The service must stay usable offline" --kind constraint --tag architecture
 ```
 
 Text given as an argument is visible in shell history and in the process list
@@ -59,8 +57,8 @@ a file:
 
 ```bash
 printf '%s' 'The recovery contact is the on-call owner.' |
-  agent-vault record --stdin --kind fact --sensitivity private
-agent-vault record --file note.txt --kind note --sensitivity secret
+  diarist record --stdin --kind fact --sensitivity private
+diarist record --file note.txt --kind note --sensitivity secret
 ```
 
 Text read with `--stdin` or `--file` is stored as it is, including a final
@@ -73,9 +71,9 @@ encrypted payload; every memory is encrypted the same way whatever its label.
 ## Fetch
 
 ```bash
-agent-vault fetch . --pretty
-agent-vault fetch . --kind decision --limit 20
-agent-vault fetch . --tag architecture --offset 20 --limit 20
+diarist fetch . --pretty
+diarist fetch . --kind decision --limit 20
+diarist fetch . --tag architecture --offset 20 --limit 20
 ```
 
 `fetch` prints one JSON document: the project and the matching memories,
@@ -84,8 +82,8 @@ newest first. The format is described in the [JSON schema](memory-schema.md).
 ## Check and back up
 
 ```bash
-agent-vault verify .
-agent-vault backup ~/agent-vault-backups/checkout-service.zip --path .
+diarist verify .
+diarist backup ~/diarist-backups/checkout-service.zip --path .
 ```
 
 `verify` decrypts every memory and checks the database and its search index.
@@ -97,6 +95,6 @@ the project and outside any Git repository. See
 
 - [CLI reference](cli-reference.md): every command and option.
 - [Recovery](recovery.md): what happens when a command is interrupted.
-- [Security model](security-model.md): what Agent-Vault protects, and what it
+- [Security model](security-model.md): what Diarist protects, and what it
   does not.
 - [Troubleshooting](troubleshooting.md): what each error means.

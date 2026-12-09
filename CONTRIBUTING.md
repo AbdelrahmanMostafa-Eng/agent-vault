@@ -1,6 +1,6 @@
-# Contributing to Agent-Vault
+# Contributing to Diarist
 
-Agent-Vault holds data people cannot afford to lose or leak. Changes are judged
+Diarist holds data people cannot afford to lose or leak. Changes are judged
 first on whether they keep the guarantees in [ARCHITECTURE.md](ARCHITECTURE.md)
 and [docs/recovery.md](docs/recovery.md): one lock protocol, one atomic switch
 for key changes, typed errors with safe messages, and compatibility with vaults
@@ -26,7 +26,7 @@ ruff check src tests scripts
 mypy --platform linux src
 mypy --platform win32 src
 mypy --platform darwin src
-pytest -m "not slow" --cov=agent_vault --cov-report=term-missing
+pytest -m "not slow" --cov=diarist --cov-report=term-missing
 pytest -m slow --no-cov
 python scripts/generate_cli_reference.py --check
 pip-audit --skip-editable
@@ -49,7 +49,7 @@ Tests are split by subsystem (see the table in ARCHITECTURE.md). For a fix:
 
 1. write a test that fails on the current code for the reason the defect
    describes (CLI tests can run against another tree with
-   `AGENT_VAULT_TEST_SRC=/path/to/src`);
+   `DIARIST_TEST_SRC=/path/to/src`);
 2. fix the root cause;
 3. keep the test.
 
@@ -68,9 +68,9 @@ repository.
 
 ## Design rules
 
-- All file operations go through `agent_vault.fs`, all SQLite connections
-  through `agent_vault.db`, and every vault access through
-  `agent_vault.vault.open_vault` (which takes the lock).
+- All file operations go through `diarist.fs`, all SQLite connections
+  through `diarist.db`, and every vault access through
+  `diarist.vault.open_vault` (which takes the lock).
 - Recovery and migration run only under the exclusive lock. Readers never
   write to the database.
 - Use the `cryptography` package's primitives; do not implement cryptography.
@@ -90,7 +90,7 @@ pull request or issue; see [docs/security-model.md](docs/security-model.md).
 
 ## Releases
 
-The version is defined once, in `src/agent_vault/__init__.py`. Update it and
+The version is defined once, in `src/diarist/__init__.py`. Update it and
 `CHANGELOG.md` together, run every check from a clean checkout, build with
 `python -m build`, and smoke-test the wheel with `python -I
 scripts/smoke_test.py` from a fresh virtual environment. Tags, GitHub releases

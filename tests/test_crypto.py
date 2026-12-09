@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from agent_vault import fs
-from agent_vault.crypto import (
+from diarist import fs
+from diarist.crypto import (
     EncryptionError,
     create_key,
     decrypt,
@@ -97,7 +97,7 @@ def test_key_validation_regular_file_and_stat_failure(
         context.setattr(
             fs, "permission_problem", lambda *args: (_ for _ in ()).throw(OSError("denied"))
         )
-        import agent_vault.crypto as crypto_module
+        import diarist.crypto as crypto_module
 
         context.setattr(crypto_module.fs, "permission_problem", fs.permission_problem)
         with pytest.raises(EncryptionError, match="Unable to inspect"):

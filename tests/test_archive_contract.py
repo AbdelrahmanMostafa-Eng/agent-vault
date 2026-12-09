@@ -11,11 +11,11 @@ from pathlib import Path
 
 import pytest
 
-import agent_vault.archive as archive_module
-from agent_vault.archive import MAX_MEMBER_BYTES, check_member, verify_archive
-from agent_vault.errors import LifecycleError
-from agent_vault.lifecycle import backup, restore
-from agent_vault.storage import add_memory, fetch_state
+import diarist.archive as archive_module
+from diarist.archive import MAX_MEMBER_BYTES, check_member, verify_archive
+from diarist.errors import LifecycleError
+from diarist.lifecycle import backup, restore
+from diarist.storage import add_memory, fetch_state, repository_dir
 from tests.conftest import make_memory
 from tests.helpers import IS_WINDOWS, cli_env, copy_fixture, fixture_archive, fixture_info, run_cli
 
@@ -134,14 +134,14 @@ def test_a_backup_larger_than_100_mib_round_trips(tmp_path: Path) -> None:
     for _ in range(120):
         result = run_cli("record", "--file", str(content), "--path", str(root))
         assert result.returncode == 0, result.stderr
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     assert database.stat().st_size > 100 * 1024 * 1024
     archive = tmp_path / "large.zip"
     assert run_cli("backup", str(archive), "--path", str(root)).returncode == 0
     before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     target = tmp_path / "restored"
     restored = subprocess.run(
-        [sys.executable, "-m", "agent_vault", "restore", str(archive), "--path", str(target)],
+        [sys.executable, "-m", "diarist", "restore", str(archive), "--path", str(target)],
         env=cli_env(),
         capture_output=True,
         text=True,
@@ -150,7 +150,10 @@ def test_a_backup_larger_than_100_mib_round_trips(tmp_path: Path) -> None:
     assert restored.returncode == 0, restored.stderr
     assert json.loads(restored.stdout)["memory_count"] == 120
     peak_kib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    if sys.platform != "darwin" and os.environ.get("AGENT_VAULT_TEST_SRC") is None:
+    if (
+        sys.platform != "darwin"
+        and os.environ.get("DIARIST_TEST_SRC", os.environ.get("AGENT_VAULT_TEST_SRC")) is None
+    ):
         assert max(peak_kib, before) < 160 * 1024, f"restore peaked at {peak_kib} KiB"
 
 
@@ -166,7 +169,7 @@ def test_ctrl_c_while_a_member_is_opened_stays_an_interrupt(
     import signal
     import zipfile
 
-    from agent_vault.lifecycle import backup
+    from diarist.lifecycle import backup
 
     real_open = zipfile.ZipFile.open
 
@@ -192,9 +195,9 @@ def test_restore_refuses_a_large_directory_before_parsing_it(
     """zipfile holds every directory entry in memory; the count is checked first."""
     import zipfile
 
-    import agent_vault.lifecycle as lifecycle_module
-    from agent_vault.errors import LifecycleError
-    from agent_vault.lifecycle import restore
+    import diarist.lifecycle as lifecycle_module
+    from diarist.errors import LifecycleError
+    from diarist.lifecycle import restore
 
     archive = tmp_path / "many.zip"
     with zipfile.ZipFile(archive, "w") as bundle:
@@ -208,7 +211,7 @@ def test_restore_refuses_a_large_directory_before_parsing_it(
     monkeypatch.setattr(lifecycle_module.zipfile, "ZipFile", NeverParsed)
     with pytest.raises(LifecycleError, match="unexpected, duplicate, or missing files"):
         restore(tmp_path / "target", archive)
-    assert not (tmp_path / "target" / ".agentvault").exists()
+    assert not (tmp_path / "target" / ".diarist").exists()
 
 
 def test_a_zip64_record_cannot_hide_a_large_directory_behind_a_small_classic_one(
@@ -218,9 +221,9 @@ def test_a_zip64_record_cannot_hide_a_large_directory_behind_a_small_classic_one
     classic record says; the check must read the same record."""
     import struct
 
-    import agent_vault.lifecycle as lifecycle_module
-    from agent_vault.errors import LifecycleError
-    from agent_vault.lifecycle import restore
+    import diarist.lifecycle as lifecycle_module
+    from diarist.errors import LifecycleError
+    from diarist.lifecycle import restore
 
     body = b"\0" * 4096
     zip64_at = len(body)
@@ -239,4 +242,4 @@ def test_a_zip64_record_cannot_hide_a_large_directory_behind_a_small_classic_one
     monkeypatch.setattr(lifecycle_module.zipfile, "ZipFile", NeverParsed)
     with pytest.raises(LifecycleError):
         restore(tmp_path / "target", archive)
-    assert not (tmp_path / "target" / ".agentvault").exists()
+    assert not (tmp_path / "target" / ".diarist").exists()

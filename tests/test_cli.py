@@ -11,10 +11,10 @@ from pathlib import Path
 
 import pytest
 
-import agent_vault.cli as cli_module
-from agent_vault.cli import UsageError, _memory_content, build_parser, main, run
-from agent_vault.storage import initialize
-from agent_vault.validation import ValidationError
+import diarist.cli as cli_module
+from diarist.cli import UsageError, _memory_content, build_parser, main, run
+from diarist.storage import initialize, repository_dir
+from diarist.validation import ValidationError
 from tests.helpers import IS_WINDOWS, REPO, cli_env, run_cli
 
 
@@ -148,14 +148,14 @@ def test_cli_module_entrypoint_version() -> None:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(REPO / "src")
     result = subprocess.run(
-        [sys.executable, "-m", "agent_vault.cli", "--version"],
+        [sys.executable, "-m", "diarist.cli", "--version"],
         env=env,
         text=True,
         capture_output=True,
         check=False,
     )
     assert result.returncode == 0
-    assert "agent-vault" in result.stdout
+    assert "diarist" in result.stdout
 
 
 # --- H2: input encoding and output safety ------------------------------------------
@@ -170,7 +170,7 @@ def test_undecodable_argument_is_rejected_before_anything_is_saved(tmp_path: Pat
         [
             sys.executable.encode(),
             b"-m",
-            b"agent_vault",
+            b"diarist",
             b"record",
             b"bad \xff byte",
             b"--path",
@@ -267,7 +267,7 @@ def test_huge_page_values_are_usage_errors_not_tracebacks(tmp_path: Path, option
 
 def test_junk_rotation_journal_is_not_a_traceback(tmp_path: Path) -> None:
     assert run_cli("init", str(tmp_path)).returncode == 0
-    journal = tmp_path / ".agentvault" / ".rotation-junk"
+    journal = repository_dir(tmp_path) / ".rotation-junk"
     journal.mkdir()
     (journal / "journal.json").write_text("[]")
     result = run_cli("fetch", str(tmp_path))
@@ -330,7 +330,7 @@ def test_broken_pipe_is_quiet(tmp_path: Path) -> None:
             == 0
         )
     command = (
-        f"{sys.executable} -m agent_vault fetch {tmp_path} --pretty | head -c 10 > /dev/null; "
+        f"{sys.executable} -m diarist fetch {tmp_path} --pretty | head -c 10 > /dev/null; "
         "exit ${PIPESTATUS[0]}"
     )
     result = subprocess.run(
@@ -394,7 +394,7 @@ def test_a_project_path_that_is_not_utf8_is_refused_cleanly(tmp_path: Path) -> N
     assert result.returncode == 1
     assert "not valid UTF-8" in result.stderr
     assert "internal error" not in result.stderr
-    assert not (root / ".agentvault").exists()
+    assert not (repository_dir(root)).exists()
 
 
 def test_a_stored_project_name_with_control_characters_still_opens(tmp_path: Path) -> None:
@@ -412,12 +412,12 @@ def test_a_stored_project_name_with_control_characters_still_opens(tmp_path: Pat
 
 @pytest.mark.skipif(IS_WINDOWS, reason="Windows does not allow these characters in names")
 def test_a_path_cannot_forge_a_second_error_line(tmp_path: Path) -> None:
-    root = tmp_path / "proj\nagent-vault: error: forged\ttab"
+    root = tmp_path / "proj\ndiarist: error: forged\ttab"
     root.mkdir()
     result = run_cli("fetch", str(root))
     assert result.returncode == 1
     assert result.stderr.count("\n") == 1, result.stderr
-    assert result.stderr.startswith("agent-vault: error: ")
+    assert result.stderr.startswith("diarist: error: ")
     assert "\\x0a" in result.stderr and "\\x09" in result.stderr
 
 
@@ -429,7 +429,7 @@ def test_the_suggested_repair_command_is_quoted(tmp_path: Path) -> None:
     root.mkdir()
     (root / ".agentvault.previous-1a2b3c").mkdir(mode=0o700)
     report = json.loads(run_cli("status", str(root)).stdout)
-    assert shlex.split(report["repair"]) == ["agent-vault", "verify", "--repair", str(root)]
+    assert shlex.split(report["repair"]) == ["diarist", "verify", "--repair", str(root)]
     refused = run_cli("init", str(root))
     assert refused.returncode == 1
     assert shlex.quote(str(root)) in refused.stderr
@@ -438,18 +438,18 @@ def test_the_suggested_repair_command_is_quoted(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("path", "expected"),
     [
-        (r"C:\work\proj", r'agent-vault verify --repair "C:\work\proj"'),
-        (r"C:\work\my proj (1)", r'agent-vault verify --repair "C:\work\my proj (1)"'),
-        ("C:\\", 'agent-vault verify --repair "C:\\\\"'),
-        (r"C:\work\proj&calc", 'agent-vault verify --repair "<project path>"'),
-        (r"C:\work\my proj $(Start-Process calc)", 'agent-vault verify --repair "<project path>"'),
-        (r"C:\work\%PATH%", 'agent-vault verify --repair "<project path>"'),
+        (r"C:\work\proj", r'diarist verify --repair "C:\work\proj"'),
+        (r"C:\work\my proj (1)", r'diarist verify --repair "C:\work\my proj (1)"'),
+        ("C:\\", 'diarist verify --repair "C:\\\\"'),
+        (r"C:\work\proj&calc", 'diarist verify --repair "<project path>"'),
+        (r"C:\work\my proj $(Start-Process calc)", 'diarist verify --repair "<project path>"'),
+        (r"C:\work\%PATH%", 'diarist verify --repair "<project path>"'),
     ],
 )
 def test_windows_commands_are_safe_in_cmd_and_powershell(path: str, expected: str) -> None:
-    from agent_vault.output import windows_command
+    from diarist.output import windows_command
 
-    assert windows_command(("agent-vault", "verify", "--repair", path)) == expected
+    assert windows_command(("diarist", "verify", "--repair", path)) == expected
 
 
 @pytest.mark.parametrize("value", ["١٢", "1_0", "１"])

@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-import agent_vault.validation as validation_module
-from agent_vault.models import Memory, ProjectState, utc_now
-from agent_vault.validation import (
+import diarist.validation as validation_module
+from diarist.models import Memory, ProjectState, utc_now
+from diarist.validation import (
     ValidationError,
     canonical_sort_key,
     normalize_root,
@@ -211,7 +211,7 @@ def test_sort_key_orders_offsets_chronologically() -> None:
 
 def test_timestamps_parse_identically_on_every_python() -> None:
     """Python 3.10's fromisoformat refuses forms 3.11+ accepts; parsing must not depend on it."""
-    from agent_vault.validation import parse_timestamp
+    from diarist.validation import parse_timestamp
 
     for text, expected in (
         ("2026-01-01T00:00:00.5Z", "2026-01-01T00:00:00.500000Z"),

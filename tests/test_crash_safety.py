@@ -24,6 +24,7 @@ from pathlib import Path
 
 import pytest
 
+from diarist.storage import repository_dir
 from tests.helpers import (
     IS_WINDOWS,
     REPO,
@@ -132,12 +133,12 @@ def _backup_check(root: Path, base: Path, before: set[str]) -> None:
 
 def _restore_new_check(root: Path, base: Path, before: set[str]) -> None:
     target = base / "target"
-    if (target / ".agentvault").exists():
+    if (repository_dir(target)).exists():
         assert ids(target) == before
         assert_verifies(target)
     status = json.loads(run_cli("status", str(target)).stdout) if target.exists() else None
     if status is not None and not status["initialized"]:
-        assert not (target / ".agentvault").exists()
+        assert not (repository_dir(target)).exists()
 
 
 def _restore_over_check(root: Path, base: Path, before: set[str]) -> None:
@@ -149,7 +150,7 @@ def _restore_over_check(root: Path, base: Path, before: set[str]) -> None:
 
 def _init_check(root: Path, base: Path, before: set[str]) -> None:
     target = base / "fresh"
-    if (target / ".agentvault").exists():
+    if (repository_dir(target)).exists():
         assert ids(target) == set()
         assert_verifies(target)
     else:
@@ -282,12 +283,12 @@ def _at_every_crash_point(tmp_path: Path, scenario: Scenario, mode: str, exit_co
         if scenario.known_before is not None:
             before = scenario.known_before
         else:
-            before = ids(root) if (root / ".agentvault").exists() else set()
+            before = ids(root) if (repository_dir(root)).exists() else set()
         args = scenario.args(root, base)
         result = drive(mode, *args, step=point)
         assert result.returncode == exit_code, (point, result.returncode, result.stderr)
         if mode == "interrupt":
-            assert result.stderr.startswith("agent-vault: error: interrupted"), result.stderr
+            assert result.stderr.startswith("diarist: error: interrupted"), result.stderr
         try:
             _check_with_star(scenario.check, root, base, before)
         except AssertionError as exc:
@@ -299,7 +300,7 @@ def _check_with_star(
     check: Callable[[Path, Path, set[str]], None], root: Path, base: Path, before: set[str]
 ) -> None:
     """Allow `"*"` in an expected set to stand for 'one new memory with any id'."""
-    if not (root / ".agentvault").exists() and check not in (_restore_new_check, _init_check):
+    if not (repository_dir(root)).exists() and check not in (_restore_new_check, _init_check):
         raise AssertionError(f"vault disappeared at {root}")
     try:
         check(root, base, before)
@@ -315,14 +316,14 @@ def _check_with_star(
 
 def _then_a_write_finishes_recovery(root: Path) -> None:
     """The next ordinary write finalizes whatever the crash left pending."""
-    if not (root / ".agentvault").exists():
+    if not (repository_dir(root)).exists():
         return
     before = ids(root)
     result = run_cli("record", "after the crash", "--path", str(root))
     assert result.returncode == 0, result.stderr
     after = ids(root)
     assert before <= after and len(after - before) == 1
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     assert not (storage / "context.key.pending").exists()
     assert not list(storage.glob(".staging-*"))
     assert not list(storage.glob(".rotation-*"))
@@ -331,9 +332,7 @@ def _then_a_write_finishes_recovery(root: Path) -> None:
 
 def test_crash_points_cover_every_switch() -> None:
     """The protocol's named switch points are all reachable by the scenarios above."""
-    source = "\n".join(
-        path.read_text("utf-8") for path in (REPO / "src" / "agent_vault").glob("*.py")
-    )
+    source = "\n".join(path.read_text("utf-8") for path in (REPO / "src" / "diarist").glob("*.py"))
     for name in (
         "rotate.pending-key-written",
         "rotate.committed",
@@ -430,7 +429,7 @@ def test_a_killed_automatic_backup_leaves_no_key_behind(tmp_path: Path) -> None:
     root = copy_fixture("schema-1.1", tmp_path / "project")
     result = drive("crash", "migrate", str(root), step=("backup.archive-written", 1))
     assert result.returncode == CRASHED
-    backups = root / ".agentvault" / "backups"
+    backups = repository_dir(root) / "backups"
     assert [entry for entry in backups.iterdir() if entry.name.endswith(".tmp")]
     assert json.loads(run_cli("status", str(root)).stdout)["automatic_backups"] == []
 

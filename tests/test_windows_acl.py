@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_vault import _winsec, fs
+from diarist import _winsec, fs
 from tests.helpers import IS_WINDOWS
 
 pytestmark = pytest.mark.skipif(not IS_WINDOWS, reason="Windows access-control lists")
@@ -52,8 +52,8 @@ def test_new_directories_are_owner_only_at_creation(shared: Path) -> None:
 
 
 def test_backup_archives_are_owner_only_at_creation(shared: Path, tmp_path: Path) -> None:
-    from agent_vault.lifecycle import backup
-    from agent_vault.storage import initialize
+    from diarist.lifecycle import backup
+    from diarist.storage import initialize
 
     project = tmp_path / "project"
     project.mkdir()

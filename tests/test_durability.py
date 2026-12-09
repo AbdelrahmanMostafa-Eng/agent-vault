@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_vault import db
+from diarist import db
 from tests.helpers import cli_env, run_cli
 
 SQLITE_EXTRA = 3
@@ -48,7 +48,7 @@ def test_record_syncs_the_directory_before_it_acknowledges(tmp_path: Path) -> No
             str(trace),
             sys.executable,
             "-m",
-            "agent_vault",
+            "diarist",
             "record",
             "durable",
             "--path",
@@ -65,7 +65,7 @@ def test_record_syncs_the_directory_before_it_acknowledges(tmp_path: Path) -> No
         i for i, line in enumerate(lines) if re.search(r"unlink(at)?\(.*db-journal", line)
     )
     acknowledged = next(i for i, line in enumerate(lines) if 'write(1, "{' in line)
-    storage = os.fspath(root / ".agentvault")
+    storage = os.fspath(root / ".diarist")
     directory_fds = {
         match.group(1)
         for line in lines

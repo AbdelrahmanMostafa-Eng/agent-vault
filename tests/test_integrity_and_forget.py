@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from diarist.storage import repository_dir
 from tests.helpers import copy_fixture, fixture_info, memories_of, run_cli
 
 
@@ -43,7 +44,7 @@ def _ids(root: Path) -> list[str]:
 def test_verify_detects_a_changed_row_id(tmp_path: Path, vault: Path, case: str) -> None:
     """H4: 1.0.0's verify passed after a row's id was changed."""
     root = vault if case == "current" else copy_fixture("schema-1.1", tmp_path / "legacy")
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     victim = _ids(root)[0]
     _edit(
         database,
@@ -56,7 +57,7 @@ def test_verify_detects_a_changed_row_id(tmp_path: Path, vault: Path, case: str)
 
 
 def test_verify_detects_swapped_payloads(vault: Path) -> None:
-    database = vault / ".agentvault" / "context.db"
+    database = repository_dir(vault) / "context.db"
     first, second = _ids(vault)[:2]
     payloads = _payloads(database)
     _edit(
@@ -71,7 +72,7 @@ def test_verify_detects_swapped_payloads(vault: Path) -> None:
 
 
 def test_verify_detects_a_duplicated_row(vault: Path) -> None:
-    database = vault / ".agentvault" / "context.db"
+    database = repository_dir(vault) / "context.db"
     original = _ids(vault)[0]
     _edit(
         database,
@@ -87,7 +88,7 @@ def test_verify_detects_a_duplicated_row(vault: Path) -> None:
 
 
 def test_verify_detects_an_altered_payload(vault: Path) -> None:
-    database = vault / ".agentvault" / "context.db"
+    database = repository_dir(vault) / "context.db"
     victim = _ids(vault)[0]
     payload = bytearray(_payloads(database)[victim])
     payload[60] ^= 0x01
@@ -97,7 +98,7 @@ def test_verify_detects_an_altered_payload(vault: Path) -> None:
 
 
 def test_forget_removes_the_memory_its_index_rows_and_its_bytes(vault: Path) -> None:
-    database = vault / ".agentvault" / "context.db"
+    database = repository_dir(vault) / "context.db"
     victim = _ids(vault)[1]
     ciphertext = _payloads(database)[victim]
     result = run_cli("forget", victim, "--path", str(vault))
@@ -129,7 +130,7 @@ def test_forget_reports_unknown_and_invalid_ids(vault: Path) -> None:
 
 def test_forget_works_on_a_corrupted_memory(vault: Path) -> None:
     """A row that no longer decrypts can still be removed."""
-    database = vault / ".agentvault" / "context.db"
+    database = repository_dir(vault) / "context.db"
     victim = _ids(vault)[0]
     _edit(database, ("UPDATE memories SET payload = ? WHERE id = ?", (b"garbage", victim)))
     assert run_cli("fetch", str(vault)).returncode == 1
@@ -150,21 +151,21 @@ def test_forget_lists_automatic_backups_that_still_hold_the_memory(tmp_path: Pat
 
 
 def test_rotation_leaves_no_ciphertext_under_the_old_key(vault: Path) -> None:
-    database = vault / ".agentvault" / "context.db"
+    database = repository_dir(vault) / "context.db"
     old_payloads = _payloads(database)
-    old_key = (vault / ".agentvault" / "context.key").read_bytes()
+    old_key = (repository_dir(vault) / "context.key").read_bytes()
     assert run_cli("rotate-key", str(vault)).returncode == 0
     raw = database.read_bytes()
     for payload in old_payloads.values():
         assert payload[20:80] not in raw
-    assert (vault / ".agentvault" / "context.key").read_bytes() != old_key
-    assert not (vault / ".agentvault" / "context.key.pending").exists()
+    assert (repository_dir(vault) / "context.key").read_bytes() != old_key
+    assert not (repository_dir(vault) / "context.key.pending").exists()
     assert len(_ids(vault)) == 3
 
 
 def _rebuild_without_constraints(root: Path, table: str) -> None:
     """Recreate a table with the same columns but no PRIMARY KEY or REFERENCES."""
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     connection = sqlite3.connect(database)
     try:
         columns = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
@@ -205,7 +206,7 @@ def test_a_table_without_its_key_constraints_is_refused(tmp_path: Path, table: s
         == 0
     )
     _rebuild_without_constraints(root, table)
-    connection = sqlite3.connect(root / ".agentvault" / "context.db")
+    connection = sqlite3.connect(repository_dir(root) / "context.db")
     with connection:
         connection.execute(f"INSERT INTO {table} SELECT * FROM {table}")
     connection.close()
@@ -226,7 +227,7 @@ def test_forget_removes_a_damaged_memory_from_a_1_0_0_vault(tmp_path: Path, case
     memory fails to decrypt; forget must not depend on it.
     """
     root = copy_fixture(case, tmp_path / "project")
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     with closing(sqlite3.connect(database)) as connection, connection:
         payload = connection.execute(
             "SELECT payload FROM memories WHERE id = 'fixture-0001'"

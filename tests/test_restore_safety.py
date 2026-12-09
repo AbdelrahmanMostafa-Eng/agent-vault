@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from diarist.storage import repository_dir
 from tests.conftest import sql
 from tests.helpers import copy_fixture, memories_of, restrict_tree, run_cli, tree_digest
 
@@ -30,7 +31,7 @@ def _ids(root: Path) -> set[str]:
 
 def _ambiguous_1_0_0_rotation(root: Path) -> None:
     """Give a schema-1.1 fixture vault a 1.0.0 rotation leftover that disagrees with it."""
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     journal = storage / ".rotation-ambiguous"
     journal.mkdir(mode=0o700)
     shutil.copy2(storage / "context.db", journal / "old.db")
@@ -67,7 +68,7 @@ def test_restore_force_replaces_a_vault_with_unresolved_1_0_0_leftovers(tmp_path
     assert result.returncode == 0, result.stderr
     assert _ids(root) == archive_ids
     assert run_cli("verify", str(root)).returncode == 0
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     assert not list(storage.glob(".rotation-*"))
     report = json.loads(result.stdout)
     kept = Path(report["previous_vault_leftovers"])
@@ -86,10 +87,10 @@ def test_stale_1_0_0_leftovers_never_replace_a_current_vault(tmp_path: Path) -> 
     assert run_cli("record", "current", "--path", str(root)).returncode == 0
     current = _ids(root)
     legacy = copy_fixture("schema-1.1", tmp_path / "legacy")
-    journal = root / ".agentvault" / ".rotation-stale"
+    journal = repository_dir(root) / ".rotation-stale"
     journal.mkdir(mode=0o700)
-    shutil.copy2(legacy / ".agentvault" / "context.db", journal / "old.db")
-    shutil.copy2(legacy / ".agentvault" / "context.key", journal / "old.key")
+    shutil.copy2(repository_dir(legacy) / "context.db", journal / "old.db")
+    shutil.copy2(repository_dir(legacy) / "context.key", journal / "old.key")
     restrict_tree(journal)
 
     result = run_cli("fetch", str(root))
@@ -98,7 +99,7 @@ def test_stale_1_0_0_leftovers_never_replace_a_current_vault(tmp_path: Path) -> 
     assert {memory["id"] for memory in memories_of(result)} == current
     assert "1.0.0" in result.stderr
     assert not journal.exists()
-    moved = list((root / ".agentvault" / "backups").glob("stale-1.0.0-*/.rotation-stale/old.db"))
+    moved = list((repository_dir(root) / "backups").glob("stale-1.0.0-*/.rotation-stale/old.db"))
     assert len(moved) == 1
     assert run_cli("verify", str(root)).returncode == 0
 
@@ -177,20 +178,20 @@ def test_restore_that_fails_verification_leaves_the_vault_untouched(tmp_path: Pa
     target.mkdir()
     assert run_cli("init", str(target)).returncode == 0
     assert run_cli("record", "existing", "--path", str(target)).returncode == 0
-    before = tree_digest(target / ".agentvault", only=("context.db", "context.key"))
+    before = tree_digest(repository_dir(target), only=("context.db", "context.key"))
 
     result = run_cli("restore", str(archive), "--path", str(target), "--force")
 
     assert result.returncode == 1
     assert "timestamp is inconsistent" in result.stderr
-    assert tree_digest(target / ".agentvault", only=("context.db", "context.key")) == before
-    assert not (target / ".agentvault" / "backups").exists() or not list(
-        (target / ".agentvault" / "backups").iterdir()
+    assert tree_digest(repository_dir(target), only=("context.db", "context.key")) == before
+    assert not (repository_dir(target) / "backups").exists() or not list(
+        (repository_dir(target) / "backups").iterdir()
     )
 
 
 def test_an_archive_with_an_extra_table_constraint_is_refused(tmp_path: Path) -> None:
-    """Restore installs only databases whose every table is the one Agent-Vault creates."""
+    """Restore installs only databases whose every table is the one Diarist creates."""
     source = tmp_path / "source"
     source.mkdir()
     assert run_cli("init", str(source)).returncode == 0
@@ -224,7 +225,7 @@ def test_an_archive_with_an_extra_table_constraint_is_refused(tmp_path: Path) ->
 
     assert result.returncode == 1
     assert "layout does not match schema 2.0" in result.stderr
-    assert not (target / ".agentvault").exists()
+    assert not (repository_dir(target)).exists()
 
 
 def test_repair_never_removes_a_vault_that_is_still_being_built(tmp_path: Path) -> None:
@@ -232,14 +233,14 @@ def test_repair_never_removes_a_vault_that_is_still_being_built(tmp_path: Path) 
     import os
     import time
 
-    from agent_vault.vault import discard_root_temp_dir, make_root_temp_dir
+    from diarist.vault import discard_root_temp_dir, make_root_temp_dir
 
     root = tmp_path / "project"
     root.mkdir()
     assert run_cli("init", str(root)).returncode == 0
     long_ago = time.time() - 3600
     building = make_root_temp_dir(root)
-    abandoned = root / ".agentvault.tmp-0123456789abcdef0123456789abcdef"
+    abandoned = root / ".diarist.tmp-0123456789abcdef0123456789abcdef"
     abandoned.mkdir(mode=0o700)
     try:
         for path in (building, building / ".operation.lock", abandoned):
@@ -259,9 +260,9 @@ def test_a_write_right_after_a_restore_does_not_turn_it_into_a_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Everything is verified before the switch; another agent may write right after it."""
-    import agent_vault.lifecycle as lifecycle_module
-    from agent_vault.lifecycle import restore
-    from agent_vault.storage import add_memory
+    import diarist.lifecycle as lifecycle_module
+    from diarist.lifecycle import restore
+    from diarist.storage import add_memory
     from tests.conftest import make_memory
 
     source = tmp_path / "source"
@@ -305,7 +306,7 @@ def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:
         for key, value in json.loads(restored.stdout).items()
         if key.startswith("previous_vault")
     }
-    assert saved and all((root / ".agentvault" / "backups" / name).is_dir() for name in saved)
+    assert saved and all((repository_dir(root) / "backups" / name).is_dir() for name in saved)
 
     listed = set(json.loads(run_cli("status", str(root)).stdout)["automatic_backups"])
     assert saved <= listed
@@ -315,7 +316,7 @@ def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:
 
 
 def _failing_removal(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
-    from agent_vault import fs
+    from diarist import fs
 
     real_remove = fs.remove_tree
 
@@ -330,7 +331,7 @@ def _failing_removal(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
 def test_a_finished_restore_is_reported_even_if_its_staging_copy_stays(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_vault.lifecycle import restore
+    from diarist.lifecycle import restore
 
     source, target = tmp_path / "source", tmp_path / "target"
     for root, text in ((source, "from-archive"), (target, "replaced")):
@@ -345,18 +346,18 @@ def test_a_finished_restore_is_reported_even_if_its_staging_copy_stays(
     monkeypatch.undo()
     assert [m["content"] for m in memories_of(run_cli("fetch", str(target)))] == ["from-archive"]
     assert run_cli("record", "next", "--path", str(target)).returncode == 0
-    assert not list((target / ".agentvault").glob(".staging-*"))  # the next writer removed it
+    assert not list((repository_dir(target)).glob(".staging-*"))  # the next writer removed it
 
 
 def test_a_failed_restore_reports_its_own_error_not_the_cleanup_s(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_vault.errors import LifecycleError
-    from agent_vault.lifecycle import restore
+    from diarist.errors import LifecycleError
+    from diarist.lifecycle import restore
 
     damaged = tmp_path / "damaged.zip"
     damaged.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
-    _failing_removal(monkeypatch, ".agentvault.tmp-")
+    _failing_removal(monkeypatch, ".diarist.tmp-")
     with pytest.raises(LifecycleError, match="Backup archive"):
         restore(tmp_path / "new", damaged)
 
@@ -364,10 +365,10 @@ def test_a_failed_restore_reports_its_own_error_not_the_cleanup_s(
 def test_a_migration_with_a_verified_backup_survives_a_cleanup_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_vault.lifecycle import migrate
+    from diarist.lifecycle import migrate
 
     root = copy_fixture("schema-1.1", tmp_path / "project")
     _failing_removal(monkeypatch, ".staging-snapshot-")
     result = migrate(root)
     assert result["status"] == "migrated", result
-    assert list((root / ".agentvault" / "backups").glob("pre-migration-*.zip"))
+    assert list((repository_dir(root) / "backups").glob("pre-migration-*.zip"))

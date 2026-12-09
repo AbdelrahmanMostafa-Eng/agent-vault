@@ -12,13 +12,13 @@ from pathlib import Path
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from agent_vault.archive import parse_manifest
-from agent_vault.crypto import derive_keys, generate_key, index_token
-from agent_vault.errors import LifecycleError
-from agent_vault.models import MEMORY_KINDS, SENSITIVITY_LEVELS, Memory
-from agent_vault.output import render_json, safe_text
-from agent_vault.storage import add_memory, fetch_state, initialize
-from agent_vault.validation import (
+from diarist.archive import parse_manifest
+from diarist.crypto import derive_keys, generate_key, index_token
+from diarist.errors import LifecycleError
+from diarist.models import MEMORY_KINDS, SENSITIVITY_LEVELS, Memory
+from diarist.output import render_json, safe_text
+from diarist.storage import add_memory, fetch_state, initialize
+from diarist.validation import (
     ValidationError,
     canonical_sort_key,
     validate_content,

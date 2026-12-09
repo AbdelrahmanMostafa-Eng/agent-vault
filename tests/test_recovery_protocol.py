@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from diarist.storage import repository_dir
 from tests.helpers import (
     copy_fixture,
     fixture_info,
@@ -41,10 +42,10 @@ def test_readers_never_modify_a_vault_while_another_process_holds_the_lock(
 ) -> None:
     """C1: a reader must wait for the lock instead of 'recovering' a live rotation."""
     root = copy_fixture("rotation-crash-truncated-old-db", tmp_path / "project")
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     before = tree_digest(storage, only=VAULT_FILES)
     with hold_vault_lock(storage, exclusive=True):
-        result = run_cli(command, str(root), env={"AGENT_VAULT_LOCK_TIMEOUT": "1"})
+        result = run_cli(command, str(root), env={"DIARIST_LOCK_TIMEOUT": "1"})
         during = tree_digest(storage, only=VAULT_FILES)
     assert during == before
     assert result.returncode == 1
@@ -59,7 +60,7 @@ def test_writers_wait_for_the_lock_and_change_nothing(tmp_path: Path, command: s
     if command == "restore":
         source = copy_fixture("schema-1.1", tmp_path / "source")
         assert run_cli("backup", str(archive), "--path", str(source)).returncode == 0
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     before = tree_digest(storage, only=VAULT_FILES)
     args = {
         "record": ("record", "blocked", "--path", str(root)),
@@ -68,7 +69,7 @@ def test_writers_wait_for_the_lock_and_change_nothing(tmp_path: Path, command: s
         "restore": ("restore", str(archive), "--path", str(root), "--force"),
     }[command]
     with hold_vault_lock(storage, exclusive=False):
-        result = run_cli(*args, env={"AGENT_VAULT_LOCK_TIMEOUT": "1"})
+        result = run_cli(*args, env={"DIARIST_LOCK_TIMEOUT": "1"})
         during = tree_digest(storage, only=VAULT_FILES)
     assert during == before
     assert result.returncode == 1
@@ -102,7 +103,7 @@ def test_fetch_on_legacy_schema_never_migrates(tmp_path: Path, case: str) -> Non
     WAL and must stay byte-for-byte identical.
     """
     root = copy_fixture(case, tmp_path / "project")
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     info = fixture_info(case)
     expected_ids = sorted(
         m["id"] for m in info.get("memories", info.get("fetch", {}).get("memories", []))
@@ -125,7 +126,7 @@ def test_interrupted_1_0_0_rotation_recovers_to_a_complete_vault(tmp_path: Path,
     assert memories_of(first) == expected["memories"]
     again = run_cli("fetch", str(root))
     assert memories_of(again) == expected["memories"]
-    assert not list((root / ".agentvault").glob(".rotation-*"))
+    assert not list((repository_dir(root)).glob(".rotation-*"))
     verified = run_cli("verify", str(root))
     if verified.returncode != 0:
         # When 1.0.0 got as far as swapping in the re-encrypted database, the
@@ -144,7 +145,7 @@ def test_interrupted_1_0_0_rotation_recovers_to_a_complete_vault(tmp_path: Path,
 def test_truncated_rotation_copy_cannot_replace_a_healthy_database(tmp_path: Path) -> None:
     """C2: a partial old.db must never be trusted over the live database."""
     root = copy_fixture("rotation-crash-truncated-old-db", tmp_path / "project")
-    live = root / ".agentvault" / "context.db"
+    live = repository_dir(root) / "context.db"
     size_before = live.stat().st_size
     result = run_cli("status", str(root))
     assert result.returncode == 0, result.stderr
@@ -162,7 +163,7 @@ def test_interrupted_1_0_0_restore_is_reported_and_init_refuses(tmp_path: Path) 
     init = run_cli("init", str(root))
     assert init.returncode == 1
     assert "interrupted" in init.stderr.lower()
-    assert not (root / ".agentvault").exists()
+    assert not (repository_dir(root)).exists()
 
 
 def test_interrupted_1_0_0_restore_can_be_repaired(tmp_path: Path) -> None:
@@ -185,8 +186,8 @@ def test_a_killed_probe_of_1_0_0_restore_leftovers_is_cleaned_up(
     import os
     import time
 
-    import agent_vault.legacy as legacy_module
-    import agent_vault.vault as vault_module
+    import diarist.legacy as legacy_module
+    import diarist.vault as vault_module
 
     root = copy_fixture("restore-crash", tmp_path / "project")
     before = {entry.name for entry in root.iterdir()}

@@ -428,7 +428,10 @@ def _publish(
     # same path does not mistake it for a killed one's leftovers.
     workspace = make_locked_dir(fs.temporary_sibling(destination), lock_required=False)
     try:
-        temporary = workspace / destination.name
+        # Windows publishes by rename. A short leaf avoids repeating the archive
+        # name in a path that can already approach the Win32 length limit.
+        # POSIX keeps the destination name to recognize links left after a crash.
+        temporary = workspace / ("a.zip" if os.name == "nt" else destination.name)
         _write_zip(temporary, snapshot, master, manifest, compression)
         fs.durable_step("backup.archive-written")
         verify_archive(temporary, manifest)

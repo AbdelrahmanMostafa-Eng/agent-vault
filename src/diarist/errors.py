@@ -1,6 +1,6 @@
-"""Typed errors shared by every Agent-Vault module.
+"""Typed errors shared by every Diarist module.
 
-Every expected failure is an :class:`AgentVaultError`. Messages are written to
+Every expected failure is an :class:`DiaristError`. Messages are written to
 be printed as-is: they never contain key material, decrypted memory content or
 ciphertext. The CLI maps ``exit_code`` to the process exit status.
 """
@@ -10,36 +10,36 @@ from __future__ import annotations
 import errno
 
 
-class AgentVaultError(Exception):
-    """Base class for every expected Agent-Vault failure."""
+class DiaristError(Exception):
+    """Base class for every expected Diarist failure."""
 
     exit_code = 1
 
 
-class UsageError(AgentVaultError, ValueError):
+class UsageError(DiaristError, ValueError):
     """Malformed command-line usage (exit code 2)."""
 
     exit_code = 2
 
 
-class ValidationError(AgentVaultError, ValueError):
+class ValidationError(DiaristError, ValueError):
     """A user-supplied or persisted value violates the public contract."""
 
 
-class EncryptionError(AgentVaultError, ValueError):
+class EncryptionError(DiaristError, ValueError):
     """A key or encrypted payload cannot be safely processed."""
 
 
-class RepositoryError(AgentVaultError, RuntimeError):
+class RepositoryError(DiaristError, RuntimeError):
     """Invalid repository state or a persistence failure."""
 
 
-class LifecycleError(AgentVaultError, RuntimeError):
+class LifecycleError(DiaristError, RuntimeError):
     """An operational lifecycle command cannot complete safely."""
 
 
 class VaultBusyError(RepositoryError):
-    """Another Agent-Vault process holds the vault lock for too long."""
+    """Another Diarist process holds the vault lock for too long."""
 
 
 class RecoveryRequiredError(RepositoryError):

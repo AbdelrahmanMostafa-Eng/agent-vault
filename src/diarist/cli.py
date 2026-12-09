@@ -1,10 +1,10 @@
-"""Command-line interface for Agent-Vault.
+"""Command-line interface for Diarist.
 
 Exit codes: 0 success, 1 operational failure, 2 malformed usage, 130 when
 interrupted with Ctrl+C. Successful commands print one JSON document on
-standard output; failures print one ``agent-vault: error: ...`` line on
+standard output; failures print one ``diarist: error: ...`` line on
 standard error and never a traceback, key, plaintext memory or ciphertext
-(set ``AGENT_VAULT_DEBUG=1`` to see a traceback for an unexpected failure).
+(set ``DIARIST_DEBUG=1`` to see a traceback for an unexpected failure).
 """
 
 from __future__ import annotations
@@ -17,13 +17,14 @@ import stat
 import sys
 import traceback
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import NoReturn
 
 from . import __version__, fs
-from .errors import AgentVaultError, UsageError, ValidationError, describe_os_error
+from .errors import DiaristError, UsageError, ValidationError, describe_os_error
 from .gitguard import tracked_vault_files, tracked_warning
-from .lifecycle import backup, forget, migrate, restore, rotate_key, status, verify
+from .lifecycle import backup, forget, migrate, migrate_name, restore, rotate_key, status, verify
 from .models import MEMORY_KINDS, SENSITIVITY_LEVELS, Memory, utc_now
 from .output import emit_error, emit_json, emit_warning
 from .storage import add_memory, fetch_state, initialize
@@ -42,7 +43,7 @@ __all__ = ["UsageError", "build_parser", "main", "run"]
 _MAX_INPUT_BYTES = MAX_CONTENT_LENGTH * 4
 
 
-class AgentVaultArgumentParser(argparse.ArgumentParser):
+class DiaristArgumentParser(argparse.ArgumentParser):
     """Argument parser that reports usage errors instead of exiting."""
 
     def error(self, message: str) -> NoReturn:
@@ -103,17 +104,17 @@ def _read_file_content(path_value: str) -> str:
     return _decode_input(data, "content file")
 
 
-PROJECT_HELP = "Project directory that holds .agentvault (default: the current directory)."
+PROJECT_HELP = "Project directory that holds .diarist (default: the current directory)."
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = AgentVaultArgumentParser(
-        prog="agent-vault",
+    parser = DiaristArgumentParser(
+        prog="diarist",
         description="A local-first encrypted memory layer for AI agent project context.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(
-        dest="command", required=True, parser_class=AgentVaultArgumentParser
+        dest="command", required=True, parser_class=DiaristArgumentParser
     )
 
     init_parser = subparsers.add_parser("init", help="Create a new vault in a project directory")
@@ -180,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     for command, help_text in (
         ("status", "Report vault state without decrypting memories"),
         ("migrate", "Upgrade a 1.0.0 vault to the current format after an automatic backup"),
+        ("migrate-name", "Verify and rename .agentvault to .diarist"),
         ("rotate-key", "Re-encrypt every memory under a newly generated key"),
     ):
         lifecycle_parser = subparsers.add_parser(command, help=help_text)
@@ -207,7 +209,7 @@ def build_parser() -> argparse.ArgumentParser:
         "backup", help="Write a verified backup archive (it contains the key)"
     )
     backup_parser.add_argument(
-        "archive", help="Destination ZIP file; must be outside every .agentvault directory."
+        "archive", help="Destination ZIP file; must be outside every .diarist directory."
     )
     backup_parser.add_argument("--path", default=".", help=PROJECT_HELP)
     backup_parser.add_argument(
@@ -217,14 +219,14 @@ def build_parser() -> argparse.ArgumentParser:
     restore_parser = subparsers.add_parser(
         "restore", help="Verify a backup archive completely, then install it"
     )
-    restore_parser.add_argument("archive", help="Backup ZIP file written by agent-vault backup.")
+    restore_parser.add_argument("archive", help="Backup ZIP file written by diarist backup.")
     restore_parser.add_argument(
         "--path", default=".", help="Project directory to restore into (created if missing)."
     )
     restore_parser.add_argument(
         "--force",
         action="store_true",
-        help="Replace an existing vault; the replaced vault is kept in .agentvault/backups.",
+        help="Replace an existing vault; the replaced vault is kept in .diarist/backups.",
     )
     return parser
 
@@ -296,10 +298,11 @@ def run(args: argparse.Namespace) -> int:
         emit_json(state.to_dict(), pretty=args.pretty)
         return 0
 
-    root_commands = {
+    root_commands: dict[str, Callable[[Path], dict[str, object]]] = {
         "status": lambda root: status(root),
         "verify": lambda root: verify(root, repair=args.repair),
         "migrate": lambda root: migrate(root),
+        "migrate-name": migrate_name,
         "rotate-key": lambda root: rotate_key(root),
     }
     if args.command in root_commands:
@@ -353,7 +356,7 @@ def _main(argv: list[str] | None) -> int:
     try:
         args = build_parser().parse_args(argv)
         return run(args)
-    except AgentVaultError as exc:
+    except DiaristError as exc:
         emit_error(str(exc))
         return exc.exit_code
     except BrokenPipeError:
@@ -363,23 +366,28 @@ def _main(argv: list[str] | None) -> int:
         emit_error(
             "interrupted; each change to the vault is atomic, so the vault is consistent, but "
             "the command may have finished only some of its steps (for example an upgrade "
-            "or a backup); check with 'agent-vault status' and 'agent-vault fetch'"
+            "or a backup); check with 'diarist status' and 'diarist fetch'"
         )
         return 130
     except OSError as exc:
         emit_error(f"operation failed: {describe_os_error(exc)}")
         return 1
     except sqlite3.Error:
-        emit_error("Agent-Vault database is unavailable or corrupted")
+        emit_error("Diarist database is unavailable or corrupted")
         return 1
     except Exception as exc:  # noqa: BLE001 - the CLI promises no tracebacks
-        if os.environ.get("AGENT_VAULT_DEBUG"):
+        if os.environ.get("DIARIST_DEBUG", os.environ.get("AGENT_VAULT_DEBUG")):
             traceback.print_exc()
         emit_error(
             f"internal error ({type(exc).__name__}); nothing was printed from the vault. "
-            "Set AGENT_VAULT_DEBUG=1 to see the traceback and please report it."
+            "Set DIARIST_DEBUG=1 to see the traceback and please report it."
         )
         return 1
+
+
+def deprecated_main() -> int:
+    emit_warning("agent-vault is deprecated in 2.x. Use diarist.")
+    return main()
 
 
 if __name__ == "__main__":

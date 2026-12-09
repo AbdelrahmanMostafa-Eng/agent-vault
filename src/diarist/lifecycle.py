@@ -1,6 +1,6 @@
 """Operational lifecycle: status, verify/repair, migrate, backup, restore, rotate-key, forget.
 
-Every function here takes the vault lock through :mod:`agent_vault.vault` and
+Every function here takes the vault lock through :mod:`diarist.vault` and
 uses the crash-safe switch protocol described there.
 """
 
@@ -34,10 +34,10 @@ from .archive import (
     write_internal_backup,
 )
 from .crypto import derive_keys, generate_key, index_token, load_key, search_token
-from .errors import AgentVaultError, LifecycleError, RepositoryError, ValidationError
+from .errors import DiaristError, LifecycleError, RepositoryError, ValidationError
 from .gitguard import exposed_to_git, tracked_vault_files, tracked_warning
 from .legacy import recover_restore
-from .locking import LOCK_FILENAME, VaultLock
+from .locking import LOCK_FILENAME, VaultLock, name_migration_lock
 from .output import shell_command
 from .validation import (
     canonical_sort_key,
@@ -50,10 +50,8 @@ from .validation import (
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
-    LEGACY_PREVIOUS_PREFIX,
-    LEGACY_RESTORE_PREFIX,
+    OLD_STORAGE_DIRNAME,
     PENDING_KEY_FILENAME,
-    ROOT_TEMP_PREFIX,
     SIDECAR_SUFFIXES,
     STAGING_PREFIX,
     STALE_AFTER_SECONDS,
@@ -98,6 +96,7 @@ __all__ = [
     "backup",
     "forget",
     "migrate",
+    "migrate_name",
     "restore",
     "rotate_key",
     "status",
@@ -144,7 +143,7 @@ def check_contents(session: Session, *, strict_index: bool = True) -> tuple[int,
     """
     connection = session.connection
     if db.integrity_problems(connection):
-        raise LifecycleError("Agent-Vault database integrity check failed")
+        raise LifecycleError("Diarist database integrity check failed")
     validate_timestamp(session.project["created_at"], "project created_at", stored=True)
     columns = "id, created_at, payload" + ("" if session.legacy else ", sort_key, kind_token")
     has_legacy_index = session.legacy and schema.table_exists(connection, "memory_tags")
@@ -197,7 +196,7 @@ def check_contents(session: Session, *, strict_index: bool = True) -> tuple[int,
     if index_problems:
         message = (
             f"The search index does not match the encrypted memories ({index_problems} "
-            "problem(s)); run 'agent-vault verify --repair' to rebuild it from the payloads"
+            "problem(s)); run 'diarist verify --repair' to rebuild it from the payloads"
         )
         if strict_index or not session.legacy:
             raise LifecycleError(message)
@@ -205,7 +204,7 @@ def check_contents(session: Session, *, strict_index: bool = True) -> tuple[int,
     if invalid_text:
         warnings.append(
             f"{len(invalid_text)} memory(ies) recorded by an older version contain characters "
-            "that new input rejects; fetch escapes them. Remove them with 'agent-vault forget' "
+            "that new input rejects; fetch escapes them. Remove them with 'diarist forget' "
             "if they are not needed: " + ", ".join(invalid_text[:10])
         )
     return count, warnings
@@ -224,15 +223,15 @@ def status(root: Path) -> dict[str, Any]:
         "incomplete_initializations": [path.name for path in root_temp_dirs(paths.root)],
     }
     if result["interrupted_restore"]:
-        result["repair"] = shell_command("agent-vault", "verify", "--repair", str(paths.root))
+        result["repair"] = shell_command("diarist", "verify", "--repair", str(paths.root))
         try:
             ignore_legacy_restore_leftovers(paths.root)  # they hold a key
-        except (AgentVaultError, OSError):
+        except (DiaristError, OSError):
             pass
     if not paths.storage.exists() and not fs.is_link(paths.storage):
         return result
     if fs.is_link(paths.storage) or not paths.storage.is_dir():
-        raise LifecycleError("Agent-Vault storage path is not a safe directory")
+        raise LifecycleError("Diarist storage path is not a safe directory")
     has_key = paths.key.is_file() or paths.pending_key.is_file()
     if not paths.db.is_file() or not has_key:
         return result
@@ -264,7 +263,7 @@ def verify(root: Path, *, repair: bool = False) -> dict[str, Any]:
         report = check_session(session)
         if session.legacy:
             report["warnings"].append(
-                "This vault uses the 1.0.0 format; the next write (or 'agent-vault migrate') "
+                "This vault uses the 1.0.0 format; the next write (or 'diarist migrate') "
                 "upgrades it after taking an automatic backup"
             )
     _, git_warnings = _git_warnings(paths.root)
@@ -323,7 +322,7 @@ def _rebuild_index(session: Session) -> int:
 
 
 def _remove_stale_root_temporaries(root: Path) -> list[str]:
-    """Delete ``.agentvault.tmp-*`` directories that a killed init or restore left.
+    """Delete ``.diarist.tmp-*`` directories that a killed init or restore left.
 
     They never hold the only copy of anything: a killed init held a new,
     empty vault, and a killed restore a copy of its archive. Only directories
@@ -359,14 +358,14 @@ def _repair(root: Path) -> dict[str, Any]:
         )
     if not paths.storage.exists():
         raise RepositoryError(
-            f"Agent-Vault is not initialized at {paths.root}. Run 'agent-vault init' first."
+            f"Diarist is not initialized at {paths.root}. Run 'diarist init' first."
         )
     with VaultLock(paths.storage, exclusive=True):
         had_rotation = bool(legacy_rotation_dirs(paths))
         if protect_storage(paths, include_key=True):
             actions.append(
                 "restricted the key file to its owner; it was readable by others, so consider "
-                "'agent-vault rotate-key' and treat earlier copies of the key as exposed"
+                "'diarist rotate-key' and treat earlier copies of the key as exposed"
             )
         recover(paths)
         if had_rotation:
@@ -407,14 +406,46 @@ def migrate(root: Path) -> dict[str, Any]:
         raise
 
 
+def migrate_name(root: Path) -> dict[str, Any]:
+    """Verify and atomically rename the whole vault. The name is the commit record."""
+    paths = vault_paths(root)
+    destination = VaultPaths(paths.root)
+    fs.reject_link(paths.storage, "Diarist storage directory")
+    if paths == destination:
+        with VaultLock(paths.storage, exclusive=True):
+            with _session(paths, exclusive=False) as session:
+                report = check_session(session)
+        return {**report, "status": "already-current", "storage_path": str(paths.storage)}
+
+    with name_migration_lock(paths.storage) as lock:
+        if vault_paths(root) != paths or not fs.same_file(lock.path, paths.lock):
+            raise RepositoryError(
+                "The vault moved while waiting. Run 'diarist migrate-name' again."
+            )
+        with _session(paths, exclusive=False) as session:
+            check_session(session)
+        fs.durable_step("name.verified-old")
+        fs.ensure_self_ignoring(paths.storage)
+        ignore_legacy_restore_leftovers(paths.root)
+        fs.durable_step("name.git-protected")
+        fs.rename_directory_new(paths.storage, destination.storage)
+        fs.durable_step("name.renamed")
+        fs.fsync_dir(paths.root)
+        fs.durable_step("name.parent-synced")
+        with _session(destination, exclusive=False) as session:
+            report = check_session(session)
+        fs.durable_step("name.verified-new")
+    return {**report, "status": "renamed", "storage_path": str(destination.storage)}
+
+
 # --- Backup -------------------------------------------------------------------------
 
 
 def _refuse_vault_destination(part: str) -> LifecycleError:
     return LifecycleError(
-        f"Refusing to write a backup inside an Agent-Vault directory ({part}): it could replace "
+        f"Refusing to write a backup inside a Diarist directory ({part}): it could replace "
         "the key or database and would be lost together with the vault. Choose a location "
-        "outside .agentvault."
+        "outside .diarist."
     )
 
 
@@ -429,13 +460,14 @@ _VAULT_FILE_NAMES = frozenset(
 )
 
 
-# The folders that hold a vault's key and database: `.agentvault` itself and
+# The folders that hold a vault's key and database: `.diarist` itself and
 # the ones an interrupted init, restore or 1.0.0 restore leaves beside it. Other
-# names that merely start with ".agentvault" (an archive called
-# `.agentvault.zip`, say) are ordinary names.
+# names that merely start with ".diarist" (an archive called
+# `.diarist.zip`, say) are ordinary names.
 _VAULT_FOLDER_PREFIXES = tuple(
     prefix.casefold()
-    for prefix in (ROOT_TEMP_PREFIX, LEGACY_PREVIOUS_PREFIX, LEGACY_RESTORE_PREFIX)
+    for name in (STORAGE_DIRNAME, OLD_STORAGE_DIRNAME)
+    for prefix in (f"{name}.tmp-", f"{name}.previous-", f"{name}.restore-")
 )
 
 # Windows and macOS (by default) find a file under any letter case, so a
@@ -471,7 +503,9 @@ def check_backup_destination(archive: Path, paths: VaultPaths) -> Path:
     for spelling in (absolute, resolved):
         for part in spelling.parts:
             folded = part.casefold()
-            if folded == STORAGE_DIRNAME or folded.startswith(_VAULT_FOLDER_PREFIXES):
+            if folded in (STORAGE_DIRNAME, OLD_STORAGE_DIRNAME) or folded.startswith(
+                _VAULT_FOLDER_PREFIXES
+            ):
                 raise _refuse_vault_destination(part)
     # Another project's vault can be reached under any name (a bind mount, a
     # network share): refuse anything inside a directory that is a vault, and
@@ -561,7 +595,7 @@ def _remove_stale_backup_temporaries(destination: Path) -> None:
                 remove_if_abandoned(entry)
             elif files.fullmatch(entry.name) and entry.is_file() and _is_stale(entry):
                 entry.unlink()
-        except (OSError, AgentVaultError):
+        except (OSError, DiaristError):
             continue
 
 
@@ -669,7 +703,7 @@ def _stage(source: Path, staging: Path, root: Path) -> dict[str, Any]:
                     bundle, infos[DATABASE_FILENAME], staging / DATABASE_FILENAME
                 )
                 key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], staging / KEY_FILENAME)
-    except AgentVaultError:
+    except DiaristError:
         raise
     except ARCHIVE_ERRORS as exc:
         raise LifecycleError("Backup archive is invalid or damaged") from exc
@@ -727,7 +761,7 @@ def _verify_staged(
         )
         _rebuild_index(session)
         count, _ = check_contents(session)
-    except AgentVaultError as exc:
+    except DiaristError as exc:
         raise LifecycleError(
             f"Backup archive failed verification, so nothing was changed: {exc}"
         ) from exc
@@ -762,7 +796,7 @@ def _preserve_database(paths: VaultPaths) -> str | None:
             else:
                 master = load_key(paths.key)
         return str(write_internal_backup(paths, master, "pre-restore"))
-    except (AgentVaultError, OSError, sqlite3.Error):
+    except (DiaristError, OSError, sqlite3.Error):
         pass
     fs.make_private_dir(paths.backups, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -789,7 +823,7 @@ def _release_sidecars(paths: VaultPaths) -> None:
         try:
             with db.connect(paths.db) as connection:
                 db.set_rollback_journal(connection)
-        except AgentVaultError:
+        except DiaristError:
             pass
     for path in sidecars:
         if path.exists():
@@ -819,7 +853,7 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
         protect_storage(paths)
         try:
             recover(paths)
-        except AgentVaultError:
+        except DiaristError:
             pass  # The vault being replaced may be damaged; it is preserved below.
         staging = paths.storage / f"{STAGING_PREFIX}{uuid.uuid4().hex}"
         fs.make_private_dir(staging)
@@ -849,7 +883,7 @@ def _restore_over(paths: VaultPaths, source: Path) -> tuple[dict[str, Any], str 
 def restore(root: Path, archive: Path, *, overwrite: bool = False) -> dict[str, Any]:
     """Verify an archive completely, then install it with one atomic switch."""
     root = normalize_root(root, must_exist=False)
-    paths = VaultPaths(root)
+    paths = vault_paths(root, must_exist=False)
     source = validate_archive_path(archive)
     if not source.is_file():
         raise LifecycleError(f"Backup archive does not exist: {source}")
@@ -893,7 +927,7 @@ def rotate_key(root: Path) -> dict[str, Any]:
     with open_vault(root, write=True) as session:
         try:
             check_session(session)
-        except (AgentVaultError, ValueError) as exc:
+        except (DiaristError, ValueError) as exc:
             raise LifecycleError(
                 "Key rotation failed; the original key and payloads were preserved"
             ) from exc

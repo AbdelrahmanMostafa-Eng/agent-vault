@@ -147,7 +147,7 @@ def validate_memory_id(value: object) -> str:
 _FRACTION_AND_OFFSET = r"(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}(?::?\d{2})?)?"
 # re.ASCII: \d must mean 0-9 only, not every script's digits.
 _ISO_TIMESTAMPS = (
-    # Extended form, as Agent-Vault writes it: 2026-08-20T09:00:00Z
+    # Extended form, as Diarist writes it: 2026-08-20T09:00:00Z
     re.compile(
         r"(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})" + _FRACTION_AND_OFFSET, re.ASCII
     ),

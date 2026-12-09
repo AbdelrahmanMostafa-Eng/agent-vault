@@ -16,7 +16,7 @@ from pathlib import Path, PurePath
 from urllib.parse import quote_from_bytes
 
 from . import fs
-from .errors import AgentVaultError, RepositoryError, VaultBusyError
+from .errors import DiaristError, RepositoryError, VaultBusyError
 from .fs import IS_DARWIN, reject_link
 
 SQLITE_TIMEOUT_SECONDS = 5.0
@@ -39,31 +39,31 @@ def _uri(path: PurePath, mode: str) -> str:
     return f"file://{quote_from_bytes(os.fsencode(text), safe='/:')}?mode={mode}"
 
 
-def translate(exc: sqlite3.Error) -> AgentVaultError:
-    """Map a SQLite error to a safe, typed Agent-Vault error."""
+def translate(exc: sqlite3.Error) -> DiaristError:
+    """Map a SQLite error to a safe, typed Diarist error."""
     message = str(exc).lower()
     if "disk is full" in message or "disk full" in message:
-        return RepositoryError("No space left on the device while writing the Agent-Vault database")
+        return RepositoryError("No space left on the device while writing the Diarist database")
     if "readonly" in message or "read-only" in message:
         return RepositoryError(
-            "The Agent-Vault database is read-only; check file permissions and whether the "
+            "The Diarist database is read-only; check file permissions and whether the "
             "file system is mounted read-only"
         )
     if "locked" in message or "busy" in message:
-        return VaultBusyError("The Agent-Vault database is busy; try again")
+        return VaultBusyError("The Diarist database is busy; try again")
     if isinstance(exc, sqlite3.IntegrityError):
-        return RepositoryError("The Agent-Vault database rejected an inconsistent change")
-    return RepositoryError("Agent-Vault database is unavailable or corrupted")
+        return RepositoryError("The Diarist database rejected an inconsistent change")
+    return RepositoryError("Diarist database is unavailable or corrupted")
 
 
-def _translate_at(exc: sqlite3.Error, path: Path) -> AgentVaultError:
+def _translate_at(exc: sqlite3.Error, path: Path) -> DiaristError:
     """Like :func:`translate`, but explains a database that read-only storage cannot open."""
     if "unable to open" in str(exc).lower() and not os.access(path.parent, os.W_OK):
         return RepositoryError(
-            "The Agent-Vault database cannot be opened from storage that is read-only for "
+            "The Diarist database cannot be opened from storage that is read-only for "
             "you. A vault in the Agent-Vault 1.0.0 format, or one an Agent-Vault 1.0.0 "
             "client has opened, uses SQLite's write-ahead log and needs write access to its "
-            "folder; open it once where it is writable and run `agent-vault migrate`, which "
+            "folder; open it once where it is writable and run `diarist migrate`, which "
             "switches it to a format that can be read from read-only storage"
         )
     return translate(exc)
@@ -101,9 +101,9 @@ def connect(
     database. ``read_only`` turns on ``query_only`` so a reader cannot write.
     SQLite errors raised inside the block are translated to typed errors.
     """
-    reject_link(path, "Agent-Vault database")
+    reject_link(path, "Diarist database")
     if not create and not path.is_file():
-        raise RepositoryError("Agent-Vault repository is incomplete; restore or reinitialize it")
+        raise RepositoryError("Diarist repository is incomplete; restore or reinitialize it")
     try:
         connection = sqlite3.connect(
             _uri(path, "rwc" if create else "rw"),
@@ -147,7 +147,7 @@ def set_rollback_journal(connection: sqlite3.Connection) -> None:
     if mode != "delete":
         result = str(connection.execute("PRAGMA journal_mode = DELETE").fetchone()[0]).lower()
         if result != "delete":
-            raise RepositoryError("Unable to switch the Agent-Vault database journal mode")
+            raise RepositoryError("Unable to switch the Diarist database journal mode")
 
 
 def integrity_problems(connection: sqlite3.Connection) -> list[str]:

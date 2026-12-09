@@ -1,4 +1,4 @@
-"""Domain models for Agent-Vault memories and project state."""
+"""Domain models for Diarist memories and project state."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ class Memory:
 
 @dataclass(frozen=True, slots=True)
 class ProjectState:
-    """The stable JSON envelope returned by ``agent-vault fetch``."""
+    """The stable JSON envelope returned by ``diarist fetch``."""
 
     schema_version: str
     project: dict[str, Any]

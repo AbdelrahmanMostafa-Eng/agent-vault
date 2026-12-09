@@ -1,6 +1,6 @@
 """Detect whether Git can see vault files or backups.
 
-Agent-Vault makes every vault directory ignore itself (a ``.gitignore``
+Diarist makes every vault directory ignore itself (a ``.gitignore``
 containing ``*``), so ``git add -A`` skips it. That cannot undo a commit made
 earlier, so these helpers report vault files that Git already tracks and
 backups written where Git would pick them up.
@@ -66,7 +66,19 @@ def _git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[bytes] | Non
 
 def tracked_vault_files(root: Path) -> list[str] | None:
     """List vault paths under ``root`` that are in the Git index, or ``None`` if unknown."""
-    result = _git(["ls-files", "-z", "--cached", "--", ".agentvault", ".agentvault.*"], root)
+    result = _git(
+        [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--",
+            ".diarist",
+            ".diarist.*",
+            ".agentvault",
+            ".agentvault.*",
+        ],
+        root,
+    )
     if result is None or result.returncode != 0:
         return None
     return sorted(item for item in result.stdout.decode("utf-8", "replace").split("\0") if item)
@@ -83,7 +95,7 @@ def exposed_to_git(path: Path) -> bool:
 
 
 TRACKED_WARNING = (
-    "Git already tracks Agent-Vault files ({files}). Anyone with the repository history can "
+    "Git already tracks Diarist files ({files}). Anyone with the repository history can "
     "decrypt the memories committed with that key. Remove them from the index with "
     "'{command}', and treat the key as exposed: rotate-key protects "
     "only future data, not copies already committed."

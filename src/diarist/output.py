@@ -89,8 +89,8 @@ def emit_json(value: Any, *, pretty: bool = False) -> None:
 
 
 def emit_error(message: str) -> None:
-    _write(sys.stderr, f"agent-vault: error: {safe_text(message)}\n")
+    _write(sys.stderr, f"diarist: error: {safe_text(message)}\n")
 
 
 def emit_warning(message: str) -> None:
-    _write(sys.stderr, f"agent-vault: warning: {safe_text(message)}\n")
+    _write(sys.stderr, f"diarist: warning: {safe_text(message)}\n")

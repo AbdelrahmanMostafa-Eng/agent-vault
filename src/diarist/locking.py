@@ -1,16 +1,16 @@
-"""The vault lock: one inter-process protocol for every Agent-Vault operation.
+"""The vault lock: one inter-process protocol for every Diarist operation.
 
 * Readers (``fetch``, ``status``, ``verify``, ``backup``) take a *shared* lock;
   writers (``record``, ``forget``, ``migrate``, ``rotate-key``, ``restore``,
   repairs and every recovery step) take an *exclusive* lock.
-* The lock lives in ``.agentvault/.operation.lock`` and uses ``flock`` on POSIX,
+* The lock lives in ``.diarist/.operation.lock`` and uses ``flock`` on POSIX,
   exactly like Agent-Vault 1.0.0, so a 1.0.0 writer and a 1.1 process exclude
   each other. Windows uses ``LockFileEx`` on the same file.
 * A shared lock is never upgraded in place. A reader that discovers recovery
   work releases its lock, takes the exclusive lock and re-reads the state.
 * After acquiring, the holder checks that the locked file is still the file at
   the lock path, so a lock taken on a replaced directory is never trusted.
-* Waiting is bounded by ``AGENT_VAULT_LOCK_TIMEOUT`` seconds (default 30).
+* Waiting is bounded by ``DIARIST_LOCK_TIMEOUT`` seconds (default 30).
 """
 
 from __future__ import annotations
@@ -20,9 +20,13 @@ import math
 import os
 import sys
 import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
 
+from . import fs
 from .errors import RepositoryError, VaultBusyError, describe_os_error, storage_error
 from .fs import reject_link
 
@@ -44,7 +48,9 @@ _EXISTING_FLAGS = _OPEN_FLAGS & ~os.O_CREAT
 
 def lock_timeout() -> float:
     """Return the configured lock wait in seconds."""
-    raw = os.environ.get("AGENT_VAULT_LOCK_TIMEOUT", "").strip()
+    raw = os.environ.get(
+        "DIARIST_LOCK_TIMEOUT", os.environ.get("AGENT_VAULT_LOCK_TIMEOUT", "")
+    ).strip()
     if not raw:
         return DEFAULT_TIMEOUT
     try:
@@ -53,7 +59,7 @@ def lock_timeout() -> float:
         value = math.nan
     if not (0 <= value <= MAX_TIMEOUT):
         raise RepositoryError(
-            f"AGENT_VAULT_LOCK_TIMEOUT must be a number of seconds between 0 and {MAX_TIMEOUT:g}"
+            f"DIARIST_LOCK_TIMEOUT must be a number of seconds between 0 and {MAX_TIMEOUT:g}"
         )
     return value
 
@@ -169,19 +175,17 @@ class VaultLock:
         return self._fd is not None
 
     def _open(self) -> int:
-        reject_link(self.path, "Agent-Vault operation lock")
+        reject_link(self.path, "Diarist operation lock")
         try:
             fd = os.open(self.path, _OPEN_FLAGS if self.create else _EXISTING_FLAGS, 0o600)
         except FileNotFoundError as exc:
-            raise RepositoryError("Agent-Vault repository is not initialized") from exc
+            raise RepositoryError("Diarist repository is not initialized") from exc
         except OSError as exc:
             # A shared lock needs only read access to an existing lock file, so
             # reading still works on a read-only file system or copy, where no
             # writer can run anyway.
             if self.exclusive or exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
-                raise storage_error(
-                    "Unable to acquire the Agent-Vault operation lock", exc
-                ) from exc
+                raise storage_error("Unable to acquire the Diarist operation lock", exc) from exc
             try:
                 fd = os.open(self.path, _READ_FLAGS)
             except FileNotFoundError as missing:
@@ -195,7 +199,7 @@ class VaultLock:
                 ) from missing
             except OSError as retry:
                 raise storage_error(
-                    "Unable to acquire the Agent-Vault operation lock", retry
+                    "Unable to acquire the Diarist operation lock", retry
                 ) from retry
         return fd
 
@@ -210,9 +214,9 @@ class VaultLock:
     def acquire(self) -> None:
         """Wait for the lock, up to the configured timeout."""
         if self.held:
-            raise RepositoryError("Agent-Vault lock is already held by this operation")
+            raise RepositoryError("Diarist lock is already held by this operation")
         if not self.storage.is_dir():
-            raise RepositoryError("Agent-Vault repository is not initialized")
+            raise RepositoryError("Diarist repository is not initialized")
         deadline = time.monotonic() + self.timeout
         delay = 0.005
         while True:
@@ -221,9 +225,7 @@ class VaultLock:
                 locked = _try_lock(fd, self.exclusive)
             except OSError as exc:
                 os.close(fd)
-                raise storage_error(
-                    "Unable to acquire the Agent-Vault operation lock", exc
-                ) from exc
+                raise storage_error("Unable to acquire the Diarist operation lock", exc) from exc
             if locked:
                 if self._is_current(fd):
                     self._fd = fd
@@ -235,9 +237,9 @@ class VaultLock:
             if time.monotonic() >= deadline:
                 kind = "exclusive" if self.exclusive else "shared"
                 raise VaultBusyError(
-                    f"Agent-Vault is busy: another agent-vault process is using this vault "
+                    f"Diarist is busy: another diarist process is using this vault "
                     f"(waited {self.timeout:g}s for a {kind} lock). Try again, or raise "
-                    "AGENT_VAULT_LOCK_TIMEOUT."
+                    "DIARIST_LOCK_TIMEOUT."
                 )
             time.sleep(delay)
             delay = min(delay * 2, 0.1)
@@ -250,6 +252,36 @@ class VaultLock:
         try:
             _unlock(fd)
         except OSError as exc:
-            raise storage_error("Unable to release the Agent-Vault operation lock", exc) from exc
+            raise storage_error("Unable to release the Diarist operation lock", exc) from exc
         finally:
             os.close(fd)
+
+
+@contextmanager
+def name_migration_lock(storage: Path) -> Iterator[VaultLock]:
+    """Keep the 1.x operation lock across rename, including on Windows."""
+    if sys.platform != "win32":  # pragma: posix-only
+        with VaultLock(storage, exclusive=True) as lock:
+            yield lock
+        return
+
+    # An open file below a directory blocks a Windows rename. Open the same
+    # lock through a hard link outside it and check its identity after locking.
+    # Only the lock file has a second name. A crash leaves at most an ignored
+    # temporary directory which verify --repair can collect once it is stale.
+    scratch = storage.parent / f".diarist.tmp-{uuid.uuid4().hex}"  # pragma: windows-only
+    with VaultLock(storage, exclusive=True) as original:  # pragma: windows-only
+        fs.make_private_dir(scratch)
+        try:
+            fs.ensure_self_ignoring(scratch)
+            os.link(original.path, scratch / LOCK_FILENAME)
+            fs.durable_step("name.alias-prepared")
+        except BaseException:
+            fs.remove_tree(scratch)
+            raise
+    try:  # pragma: windows-only
+        with VaultLock(scratch, exclusive=True, create=False) as alias:
+            fs.durable_step("name.alias-locked")
+            yield alias
+    finally:  # pragma: windows-only
+        fs.remove_tree(scratch)

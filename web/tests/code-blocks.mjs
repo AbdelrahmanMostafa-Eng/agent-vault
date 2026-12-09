@@ -22,9 +22,9 @@ if (!stylesheet) throw new Error("no built stylesheet; run npm run build first")
 const css = readFileSync(join(dist, stylesheet), "utf8").replace(/url\(\/fonts\//g, `url(file://${dist}/fonts/`);
 
 const SAMPLE = [
-  "agent-vault record --kind constraint --tag architecture --sensitivity private --source design.md",
+  "diarist record --kind constraint --tag architecture --sensitivity private --source design.md",
   "",
-  "usage: agent-vault [-h] {init,record,fetch,status,verify,rotate-key,backup,restore,migrate,forget} ...",
+  "usage: diarist [-h] {init,record,fetch,status,verify,rotate-key,backup,restore,migrate,forget} ...",
   "                   [--source SOURCE] [--sensitivity {normal,private,secret}] [--path PATH]",
   '      "content": "Use SQLite with a rollback journal & one lock file per vault",',
   "",

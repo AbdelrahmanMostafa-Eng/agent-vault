@@ -1279,6 +1279,10 @@ def test_leftovers_that_cannot_be_made_ignored_are_still_reported(
     result = status(root)
     assert result["interrupted_restore"] == [leftover.name]
     assert "verify" in result["repair"]
+    with pytest.raises(RecoveryRequiredError) as recovery:
+        fetch_state(root)
+    assert leftover.name in str(recovery.value)
+    assert result["repair"] in str(recovery.value)
     with pytest.raises(RecoveryRequiredError, match="interrupted restore"):
         vault_module.refuse_legacy_leftovers(root)
 

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Every failure prints one line, `agent-vault: error: ...`, and exits with code
+Every failure prints one line, `diarist: error: ...`, and exits with code
 1 (or 2 for malformed usage). Each entry below quotes the message from the code,
 then says what it means and what to do.
 
@@ -8,27 +8,27 @@ then says what it means and what to do.
 
 ### Vault not found
 
-> `Agent-Vault is not initialized at PATH. Run 'agent-vault init' first.`
+> `Diarist is not initialized at PATH. Run 'diarist init' first.`
 
-There is no `.agentvault` directory in `PATH`. Check that you are in the
+There is no `.diarist` directory in `PATH`. Check that you are in the
 project root, or pass the path.
 
 ### Vault already exists
 
-> `Agent-Vault is already initialized at PATH/.agentvault`
+> `Diarist is already initialized at PATH/.diarist`
 
 `init` never overwrites a vault. Use `status` or `verify` on it.
 
 ### Interrupted 1.0.0 restore
 
-> `Agent-Vault found an interrupted restore from Agent-Vault 1.0.0 (...)`
+> `Diarist found an interrupted restore from Agent-Vault 1.0.0 (...)`
 
 A 1.0.0 `restore --force` was interrupted after moving the vault aside. Run
-`agent-vault verify --repair PATH` to put it back; see [Recovery](recovery.md).
+`diarist verify --repair PATH` to put it back; see [Recovery](recovery.md).
 
 ### Missing database or key
 
-> `Agent-Vault repository is incomplete; restore or reinitialize it`
+> `Diarist repository is incomplete; restore or reinitialize it`
 
 The database or the key file is missing. Restore both from a backup. Without
 the key, the memories cannot be decrypted by anyone.
@@ -41,8 +41,8 @@ the key, the memories cannot be decrypted by anyone.
 
 Another account can read `context.key` (on POSIX, its mode allows group or
 other access; on Windows, its access-control list lists other accounts). Run
-`agent-vault verify --repair PATH` to restrict it, and consider
-`agent-vault rotate-key PATH`: someone may already have read the key. On
+`diarist verify --repair PATH` to restrict it, and consider
+`diarist rotate-key PATH`: someone may already have read the key. On
 Windows this also happens after copying a vault, because copied files inherit
 the folder's access list.
 
@@ -58,23 +58,23 @@ the database and key together from one archive.
 
 > `Encryption key must not be a symlink`
 >
-> `Agent-Vault database must not be a symlink`
+> `Diarist database must not be a symlink`
 
-Vault files must be real files inside `.agentvault`. Replace the link with the
+Vault files must be real files inside `.diarist`. Replace the link with the
 file it points to.
 
 ### Vault on read-only storage
 
 > `This vault has no lock file and one cannot be created here (...)`
 >
-> `The Agent-Vault database cannot be opened from storage that is read-only for you. (...)`
+> `The Diarist database cannot be opened from storage that is read-only for you. (...)`
 
 The vault is on a read-only disk or mount, and it has no lock file yet, or
 SQLite cannot open it read-only because it uses SQLite's write-ahead log: it is
 still in the Agent-Vault 1.0.0 format, or an Agent-Vault 1.0.0 command opened
 it (1.0.0 switches every vault it opens to that mode, even one it then refuses).
 Some such vaults can be read there, others cannot. Open it once where it is
-writable and run `agent-vault migrate` (any command creates the lock file;
+writable and run `diarist migrate` (any command creates the lock file;
 `migrate` upgrades the format and switches the journal back), or work on a
 writable copy. `forget` does not upgrade a vault, so it does not help here.
 
@@ -82,28 +82,28 @@ writable copy. `forget` does not upgrade a vault, so it does not help here.
 
 ### Vault busy
 
-> `Agent-Vault is busy: another agent-vault process is using this vault (waited 30s for a ... lock).`
+> `Diarist is busy: another diarist process is using this vault (waited 30s for a ... lock).`
 
 Another command held the vault longer than the wait time, for example a
 `rotate-key` or `restore` of a large vault. Try again, or set
-`AGENT_VAULT_LOCK_TIMEOUT` to a larger number of seconds.
+`DIARIST_LOCK_TIMEOUT` to a larger number of seconds.
 
 ## Integrity
 
 ### Search index out of date
 
-> `The search index does not match the encrypted memories (N problem(s)); run 'agent-vault verify --repair' to rebuild it from the payloads`
+> `The search index does not match the encrypted memories (N problem(s)); run 'diarist verify --repair' to rebuild it from the payloads`
 
 The kind and tag index (used by `fetch --kind` and `--tag`) does not match the
 memories. Run the repair; it only rebuilds derived data.
 
-### Row changed outside Agent-Vault
+### Row changed outside Diarist
 
-> `Memory ID does not match the identifier sealed in its encrypted payload; the row was changed outside Agent-Vault`
+> `Memory ID does not match the identifier sealed in its encrypted payload; the row was changed outside Diarist`
 
 Someone changed the database directly: a row's id was edited, or payloads were
 swapped or copied between rows. Restore from a backup, or remove the row with
-`agent-vault forget ID`.
+`diarist forget ID`.
 
 ### Memory does not decrypt
 
@@ -116,18 +116,18 @@ Do not try to edit ciphertext. Restore from a backup, or `forget` the memory.
 
 ### Database damaged
 
-> `Agent-Vault database is unavailable or corrupted`
+> `Diarist database is unavailable or corrupted`
 >
-> `Agent-Vault database integrity check failed`
+> `Diarist database integrity check failed`
 
 SQLite cannot read the file or its integrity check fails. Stop writing, keep a
-copy of `.agentvault`, and restore from a verified backup.
+copy of `.diarist`, and restore from a verified backup.
 
 ### Vault from a newer release
 
-> `Database schema version X is newer than this release; upgrade Agent-Vault to open it`
+> `Database schema version X is newer than this release; upgrade Diarist to open it`
 
-The vault was written by a newer Agent-Vault. Agent-Vault 1.0.0 reports
+The vault was written by a newer Diarist. Agent-Vault 1.0.0 reports
 `Database schema version 2.0 is newer than this release` for a vault that 1.1
 has upgraded (its `verify` reports `Unsupported database schema version: 2.0`);
 upgrade every agent that uses the vault.
@@ -136,10 +136,10 @@ upgrade every agent that uses the vault.
 
 ### Backup destination inside a vault
 
-> `Refusing to write a backup inside an Agent-Vault directory (...)`
+> `Refusing to write a backup inside a Diarist directory (...)`
 
-The destination is inside a `.agentvault` directory (or one an interrupted
-command left beside it: `.agentvault.tmp-*`, `.agentvault.previous-*`,
+The destination is inside a `.diarist` directory (or one an interrupted
+command left beside it: `.diarist.tmp-*`, `.agentvault.previous-*`,
 `.agentvault.restore-*`), inside another vault
 directory seen under another name (a bind mount or share), or it is named like
 a vault file (`context.db`, `context.key`, ..., in any letter case) in a folder
@@ -163,11 +163,11 @@ Use `--force` to replace it.
 > `Repository already exists; use --force to replace it`
 
 `restore` into a project that already has a vault needs `--force`. The replaced
-vault is kept in `.agentvault/backups/`.
+vault is kept in `.diarist/backups/`.
 
 ### Archive rejected
 
-> `Backup archive is encrypted or password-protected; Agent-Vault archives never are`
+> `Backup archive is encrypted or password-protected; Diarist archives never are`
 >
 > `Backup archive contains unexpected, duplicate, or missing files`
 >
@@ -177,7 +177,7 @@ vault is kept in `.agentvault/backups/`.
 >
 > `Backup manifest does not match staged repository content`
 
-The file is not an intact Agent-Vault archive. Nothing was extracted into the
+The file is not an intact Diarist archive. Nothing was extracted into the
 project.
 
 ### Backup failed its own check

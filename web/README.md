@@ -1,4 +1,4 @@
-# Agent-Vault website
+# Diarist website
 
 A static site with no client-side JavaScript, generated from the repository's
 own files so it cannot drift from them:
@@ -23,7 +23,7 @@ npm run serve    # serve dist/ like Vercel (clean URLs, 404 status, vercel.json 
 ```
 
 After changing the CLI, regenerate the captured record and images from the
-repository root (Python environment with Agent-Vault's dev extras):
+repository root (Python environment with Diarist's dev extras):
 
 ```bash
 python scripts/generate_cli_reference.py

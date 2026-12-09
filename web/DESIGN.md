@@ -1,8 +1,8 @@
-# Agent-Vault website: design brief
+# Diarist website: design brief
 
 ## Reader and job
 
-Developers deciding whether to trust Agent-Vault with their agents' memory. In ten
+Developers deciding whether to trust Diarist with their agents' memory. In ten
 seconds they need: what it is (an encrypted, project-local memory store driven by a
 CLI), proof that it works (one real record, on disk and as `fetch` returns it), and
 its limits. Everything else is reference material they will come back to.
@@ -63,7 +63,7 @@ margin title sits above its content.
 A captured record, produced by `web/scripts/capture_record.py` from the final CLI with
 synthetic data: on the left, the actual bytes of that row inside `context.db` (hex
 and ASCII, with offsets), from SQLite's cell prefix to the end of the payload; on
-the right, the JSON `agent-vault fetch` printed for it. A legend lists every field
+the right, the JSON `diarist fetch` printed for it. A legend lists every field
 (cell prefix, record header, id, created_at, sort key, kind token, token header,
 payload) with its size. Plaintext fields (the cell prefix and record header, the id,
 the timestamps and the token header, whose time is readable without the key) are
@@ -96,7 +96,7 @@ the social card (`og.png`) is rendered from it and checked by a hash.
 `record` (also `forget` and `migrate`), `fetch` (also `status`, `verify` and
 `backup`), the key switch (`rotate-key` and `restore --force`), and recovery, which
 the next writing command runs first. Each plate has one row per file in
-`.agentvault/`, ticks for the command's steps, bars for what each file holds between
+`.diarist/`, ticks for the command's steps, bars for what each file holds between
 them, a heavy rule at the one step that makes the change take effect, and lettered
 points where a killed process stops, explained below the plate. Drawn twice from
 one model (`scripts/diagram.mjs`): a wide SVG with file names to the left, a narrow

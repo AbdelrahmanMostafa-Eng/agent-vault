@@ -24,9 +24,9 @@ function sources() {
     }
   }
   files.set("CHANGELOG.md", readFileSync(join(REPO, "CHANGELOG.md"), "utf8"));
-  const init = readFileSync(join(REPO, "src", "agent_vault", "__init__.py"), "utf8");
+  const init = readFileSync(join(REPO, "src", "diarist", "__init__.py"), "utf8");
   const match = init.match(/__version__ = "([^"]+)"/);
-  if (!match) throw new Error("version not found in src/agent_vault/__init__.py");
+  if (!match) throw new Error("version not found in src/diarist/__init__.py");
   files.set("version.json", JSON.stringify({ version: match[1] }, null, 2) + "\n");
   return files;
 }

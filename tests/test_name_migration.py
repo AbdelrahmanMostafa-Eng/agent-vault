@@ -74,11 +74,11 @@ def test_both_names_refuse_all_commands_without_writes(tmp_path: Path) -> None:
 def test_missing_key_and_locked_vault_preserve_data(tmp_path: Path) -> None:
     root = copy_fixture("schema-1.1", tmp_path / "project")
     old = root / ".agentvault"
+    before = tree_digest(old)
     with hold_vault_lock(old):
-        before = tree_digest(old)
         result = run_cli("migrate-name", str(root), env={"DIARIST_LOCK_TIMEOUT": "0"})
         assert result.returncode == 1 and "busy" in result.stderr
-        assert tree_digest(old) == before
+    assert tree_digest(old) == before
     (old / "context.key").rename(tmp_path / "saved-fixture.key")
     before = tree_digest(old)
     assert run_cli("migrate-name", str(root)).returncode == 1

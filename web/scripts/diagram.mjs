@@ -1,7 +1,7 @@
 // @ts-check
 /**
  * The "paths through the vault" figure. For each kind of command: the files in
- * .agentvault/ on one row each, what they hold between the command's steps, the
+ * .diarist/ on one row each, what they hold between the command's steps, the
  * one step that makes the change take effect, and the points where killing the
  * process leaves the vault, with what the next command does about it.
  *
@@ -268,6 +268,6 @@ ${notes}
   }).join("\n");
   return `<figure class="paths">
 ${plates}
-<figcaption>Each row is a file in <code>.agentvault/</code>; ticks are the steps of one command, in order. A filled bar is the state after the change. The heavy rule is the one step that makes the change take effect: a single SQLite commit or a single rename. Lettered points are where a killed process stops; the crash tests kill a real process at each of them and at every other durable step.</figcaption>
+<figcaption>Each row is a file in <code>.diarist/</code>; ticks are the steps of one command, in order. A filled bar is the state after the change. The heavy rule is the one step that makes the change take effect: a single SQLite commit or a single rename. Lettered points are where a killed process stops; the crash tests kill a real process at each of them and at every other durable step.</figcaption>
 </figure>`;
 }

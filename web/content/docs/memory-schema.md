@@ -1,9 +1,9 @@
 # JSON schema
 
-`agent-vault fetch` prints one JSON document: the project and the memories that
+`diarist fetch` prints one JSON document: the project and the memories that
 match the filters. This envelope is the public interface; plugins and agents
 should call the CLI and parse its output rather than read
-`.agentvault/context.db`, whose layout is private and versioned separately.
+`.diarist/context.db`, whose layout is private and versioned separately.
 
 ## Envelope version 1.0
 
@@ -62,7 +62,7 @@ should call the CLI and parse its output rather than read
 ## Filters and paging
 
 ```bash
-agent-vault fetch PATH --kind decision --tag architecture --limit 20 --offset 20
+diarist fetch PATH --kind decision --tag architecture --limit 20 --offset 20
 ```
 
 `--kind` and `--tag` select memories of that kind and with that tag (tags are
@@ -84,7 +84,7 @@ as `\uXXXX` escapes. Version 1.1 refuses such input.
 - Consumers should accept the versions they know, ignore unknown fields, and
   fail safely on a version or required field they cannot interpret.
 - New optional fields may be added without changing `schema_version`.
-- The envelope was `1.0` in Agent-Vault 1.0.0 and is still `1.0` in 1.1.0.
+- The envelope was `1.0` in Agent-Vault 1.0.0 and remains `1.0` in Diarist 2.0.0.
 
 ## Writing through the CLI
 
@@ -94,7 +94,7 @@ anything sensitive, because arguments are visible in shell history and the
 process list:
 
 ```bash
-cat private-note.txt | agent-vault record --stdin --sensitivity private
+cat private-note.txt | diarist record --stdin --sensitivity private
 ```
 
 On success `record` prints `{"status": "recorded", "memory": {...}}` with the
@@ -110,8 +110,8 @@ The SQLite layout is versioned separately from the envelope:
 | `1.1` | Agent-Vault 1.0.0 | Master key used directly for payloads and tokens. |
 | `2.0` | Agent-Vault 1.1.0 | Derived subkeys, domain-separated tokens, key fingerprint, rollback journal. |
 
-Reading a `1.x` vault does not upgrade it or change its memories. `agent-vault migrate`, or the
+Reading a `1.x` vault does not upgrade it or change its memories. `diarist migrate`, or the
 first `record`, `rotate-key` or `verify --repair`, upgrades it to `2.0` in one transaction, after writing a verified
-backup to `.agentvault/backups/pre-migration-<version>-<time>.zip`. Agent-Vault
+backup to `.diarist/backups/pre-migration-<version>-<time>.zip`. Agent-Vault
 1.0.0 refuses a `2.0` vault with `Database schema version 2.0 is newer than this
 release`. Versions are compared as numbers.

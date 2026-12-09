@@ -1,9 +1,9 @@
 {
-  "name": "agent-vault-site",
+  "name": "diarist-site",
   "private": true,
-  "version": "1.1.0",
+  "version": "2.0.0",
   "type": "module",
-  "description": "Static website for Agent-Vault, generated from the repository's own files.",
+  "description": "Static website for Diarist, generated from the repository's own files.",
   "engines": {
     "node": "22.x"
   },

@@ -52,7 +52,7 @@ const outputLine = (key) => {
 const cut = (text, limit) => (text.length <= limit ? escape(text) : `${escape(text.slice(0, text.lastIndexOf(" ", limit)))} <span class="o">…</span>`);
 const json = [`<i>${escape(outputLine("id"))}</i>`, escape(outputLine("kind")), cut(outputLine("content"), 46)];
 const changelog = readFileSync(join(WEB, "content", "CHANGELOG.md"), "utf8");
-const version = record.captured_with.replace("agent-vault ", "");
+const version = record.captured_with.replace("diarist ", "");
 const heading = changelog.match(new RegExp(`^## \\[${version.replaceAll(".", "\\.")}\\] - (.+)$`, "m"));
 if (!heading) throw new Error(`CHANGELOG.md has no entry for ${version}`);
 const versionLabel = /unreleased/i.test(heading[1]) ? `${version}, unreleased` : version;
@@ -70,12 +70,12 @@ p{font-size:30px;line-height:1.3;margin:28px 40px 0 0;max-width:15em}
 i{font-style:normal;color:#b83a0b;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-thickness:2px;text-underline-offset:5px;text-decoration-skip-ink:none}.o{color:#8a8a8a}pre{margin:0;font:inherit;white-space:pre}
 .k{display:flex;align-items:center;gap:10px;font-family:A;font-size:18px}.k i{font-family:M;font-size:19px}
 </style></head><body>
-<div class="l"><div><h1>Agent-Vault</h1><p>An encrypted, local memory store for AI agents.</p></div><div class="u">Version ${escape(versionLabel)} · MIT · Python CLI</div></div>
-<div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>Lines agent-vault fetch printed</b><pre>${json.join("\n")}</pre></div><div class="k"><i>7b</i>Readable without the key</div></div>
+<div class="l"><div><h1>Diarist</h1><p>Your project's memory, written down and sealed.</p></div><div class="u">Version ${escape(versionLabel)} · MIT · Python CLI</div></div>
+<div class="r"><div><b>In context.db</b><pre>${rows.join("\n")}</pre></div><div><b>Lines diarist fetch printed</b><pre>${json.join("\n")}</pre></div><div class="k"><i>7b</i>Readable without the key</div></div>
 </body></html>`;
 
 const OG = join(WEB, "public", "og.png");
-const SOURCE_KEY = "agent-vault-source";
+const SOURCE_KEY = "diarist-source";
 const sourceHash = createHash("sha256").update(card).digest("hex");
 
 /** The text of a PNG's tEXt chunk with the given keyword, if any. @param {Buffer} png @param {string} keyword */

@@ -171,6 +171,49 @@ jobs:
           print(f"{sdist}: {len(names)} entries")
           PY
 
+  npm-launcher:
+    name: Packed npm launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+      - run: python -m pip install pipx
+      - run: python -m pip wheel . --wheel-dir wheels
+      - name: Run packed launcher against the local Python wheel
+        shell: pwsh
+        run: |
+          $env:PIP_FIND_LINKS = (Resolve-Path wheels).Path
+          $env:UV_FIND_LINKS = $env:PIP_FIND_LINKS
+          $env:PIPX_HOME = Join-Path $env:RUNNER_TEMP "launcher-pipx"
+          $version = (Get-Content npm/package.json -Raw | ConvertFrom-Json).version
+          npm pack ./npm --pack-destination $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location $env:RUNNER_TEMP
+          npm install --offline --no-audit --no-fund --prefix launcher "./diarist-$version.tgz"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cli = if ($IsWindows) { "./launcher/node_modules/.bin/diarist.cmd" } else { "./launcher/node_modules/.bin/diarist" }
+          $actual = & $cli --version
+          if ($LASTEXITCODE -or $actual -ne "diarist $version") { throw "Unexpected launcher version: $actual" }
+          New-Item -Type Directory launcher-project
+          & $cli init launcher-project
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cli record "Packed launcher check" --path launcher-project
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = & $cli fetch launcher-project
+          if ($LASTEXITCODE -or ($result | ConvertFrom-Json).memories[0].content -ne "Packed launcher check") { throw "Launcher round trip failed" }
+
   website:
     name: Website (build, lint, links, accessibility, Lighthouse)
     runs-on: ubuntu-latest

@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   publish:
+    environment: pypi
     runs-on: ubuntu-latest
     permissions:
       id-token: write

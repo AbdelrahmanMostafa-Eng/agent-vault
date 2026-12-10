@@ -145,6 +145,19 @@ jobs:
                   python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
                   subprocess.run([python, "-m", "pip", "install", artifact], check=True)
                   subprocess.run([python, "-I", smoke], check=True, cwd=directory)
+                  if pattern == "*.whl":
+                      # Last pre-rename main, including the published 1.1 CLI.
+                      old = Path(directory) / "old"
+                      subprocess.run([sys.executable, "-m", "venv", old], check=True)
+                      old_python = old / python.relative_to(env)
+                      baseline = "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git@7976b86dee3329fc165285089794493e4a6ee5aa"
+                      subprocess.run([old_python, "-m", "pip", "install", baseline], check=True)
+                      suffix = ".exe" if os.name == "nt" else ""
+                      subprocess.run([
+                          python, "-I", smoke.with_name("check_upgrade.py"),
+                          old_python.with_name("agent-vault" + suffix),
+                          python.with_name("diarist" + suffix),
+                      ], check=True, cwd=directory)
 
       - name: Check the source distribution contents
         shell: bash

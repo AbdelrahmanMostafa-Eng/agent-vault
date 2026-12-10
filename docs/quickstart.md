@@ -8,25 +8,16 @@ access.
 
 ## Install
 
-Agent-Vault needs Python 3.10 or newer on Linux, macOS or Windows. It is not
-published on PyPI; install it from the Git repository. With
-[pipx](https://pipx.pypa.io/), which puts the `agent-vault` command on your
-`PATH` in its own environment:
+Diarist requires Python 3.10 or newer. To install from this repository now:
 
 ```bash
-pipx install "git+https://github.com/AbdelrahmanMostafa-Eng/agent-vault.git"
+pipx install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
 ```
 
-Or into an existing virtual environment:
-
-```bash
-python -m pip install "git+https://github.com/AbdelrahmanMostafa-Eng/agent-vault.git"
-```
-
-Both install the current `main` branch. To pin an exact version, append
-`@<commit>` to the URL. Do not run `pip install agent-vault`: no package by
-that name is published by this project, and a package with that name from
-anyone else would not be this software.
+After the first registry release, install with `pipx install diarist` or run
+`npx diarist --help`. The npm launcher requires `pipx` on your PATH and uses
+it to install the matching Python release in an isolated environment.
+Both `diarist` and `agent-vault` are available with the Python installation.
 
 Check the installation:
 

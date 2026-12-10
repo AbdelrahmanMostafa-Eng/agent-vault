@@ -1,4 +1,4 @@
-"""The single owner of filesystem operations for Agent-Vault.
+"""The single owner of filesystem operations for Diarist.
 
 Every file and directory the vault creates goes through this module so that
 permissions, link checks and durability (fsync) are applied the same way
@@ -30,7 +30,7 @@ IS_DARWIN = sys.platform == "darwin"
 PRIVATE_FILE_MODE = 0o600
 PRIVATE_DIR_MODE = 0o700
 GITIGNORE_NAME = ".gitignore"
-GITIGNORE_CONTENT = b"# Created by Agent-Vault. Never commit this directory: it holds the key.\n*\n"
+GITIGNORE_CONTENT = b"# Created by Diarist. Never commit this directory: it holds the key.\n*\n"
 
 _OPEN_EXTRA = (
     getattr(os, "O_BINARY", 0)
@@ -99,44 +99,44 @@ def fsync_dir(path: Path) -> None:
         finally:
             os.close(fd)
     except OSError as exc:  # pragma: posix-only
-        raise storage_error("Unable to durably update Agent-Vault storage", exc) from exc
+        raise storage_error("Unable to durably update Diarist storage", exc) from exc
 
 
 def harden_file(path: Path) -> None:
     """Restrict an existing regular file to its owner."""
-    reject_link(path, "Agent-Vault storage file")
+    reject_link(path, "Diarist storage file")
     try:
         info = os.lstat(path)
     except OSError as exc:
-        raise RepositoryError("Unable to inspect Agent-Vault storage file") from exc
+        raise RepositoryError("Unable to inspect Diarist storage file") from exc
     if not stat.S_ISREG(info.st_mode):
-        raise RepositoryError("Agent-Vault storage file must be a regular file")
+        raise RepositoryError("Diarist storage file must be a regular file")
     try:
         if IS_WINDOWS:  # pragma: windows-only
             _winsec.protect_file(path)
         else:  # pragma: posix-only
             os.chmod(path, PRIVATE_FILE_MODE)
     except OSError as exc:
-        raise storage_error("Unable to restrict Agent-Vault file permissions", exc) from exc
+        raise storage_error("Unable to restrict Diarist file permissions", exc) from exc
 
 
 def harden_dir(path: Path) -> None:
     """Restrict an existing directory to its owner."""
-    reject_link(path, "Agent-Vault storage directory")
+    reject_link(path, "Diarist storage directory")
     if not path.is_dir():
-        raise RepositoryError("Agent-Vault storage path is not a directory")
+        raise RepositoryError("Diarist storage path is not a directory")
     try:
         if IS_WINDOWS:  # pragma: windows-only
             _winsec.protect_directory(path)
         else:  # pragma: posix-only
             os.chmod(path, PRIVATE_DIR_MODE)
     except OSError as exc:
-        raise storage_error("Unable to restrict Agent-Vault directory permissions", exc) from exc
+        raise storage_error("Unable to restrict Diarist directory permissions", exc) from exc
 
 
 def make_private_dir(path: Path, *, exist_ok: bool = False) -> None:
     """Create a directory that only the owner can use."""
-    reject_link(path, "Agent-Vault storage directory")
+    reject_link(path, "Diarist storage directory")
     try:
         if sys.platform == "win32":  # pragma: windows-only
             _winsec.create_private_directory(path)
@@ -146,7 +146,7 @@ def make_private_dir(path: Path, *, exist_ok: bool = False) -> None:
         if not exist_ok:
             raise
     except OSError as exc:
-        raise storage_error("Unable to create an Agent-Vault directory", exc) from exc
+        raise storage_error("Unable to create a Diarist directory", exc) from exc
     else:
         # The new entry must survive a power loss too (a backup directory, say).
         fsync_dir(path.parent)
@@ -255,6 +255,28 @@ def publish_new(source: Path, destination: Path) -> None:
     fsync_dir(destination.parent)
 
 
+def rename_directory_new(source: Path, destination: Path) -> None:
+    """Atomically move a directory, including when an empty destination races us."""
+    if sys.platform == "win32":  # pragma: windows-only
+        os.rename(source, destination)
+        return
+
+    import ctypes  # pragma: posix-only
+
+    libc = ctypes.CDLL(None, use_errno=True)  # pragma: posix-only
+    src, dst = os.fsencode(source), os.fsencode(destination)  # pragma: posix-only
+    if sys.platform == "darwin":  # pragma: darwin-only
+        result = libc.renamex_np(src, dst, 4)  # RENAME_EXCL
+    else:  # pragma: posix-only
+        rename = getattr(libc, "renameat2", None)
+        if rename is None:
+            raise RepositoryError("This system lacks atomic no-replace directory rename support")
+        result = rename(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    if result != 0:  # pragma: posix-only
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), destination)
+
+
 def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     """Read a small owner-only file without following links.
 
@@ -292,7 +314,7 @@ def read_private_file(path: Path, label: str, *, max_bytes: int) -> bytes:
     return data
 
 
-# Deeper trees are never created by Agent-Vault; refusing them keeps a planted
+# Deeper trees are never created by Diarist; refusing them keeps a planted
 # tree from exhausting the recursion limit or the open-file limit.
 MAX_TREE_DEPTH = 64
 _DIRECTORY_FLAGS = (
@@ -374,7 +396,7 @@ def _remove_tree_by_path(path: Path, depth: int) -> None:  # pragma: windows-onl
 def ensure_self_ignoring(directory: Path) -> bool:
     """Make Git ignore everything in ``directory``; return whether a file was written."""
     target = directory / GITIGNORE_NAME
-    reject_link(target, "Agent-Vault .gitignore")
+    reject_link(target, "Diarist .gitignore")
     try:
         current = target.read_bytes()
     except FileNotFoundError:

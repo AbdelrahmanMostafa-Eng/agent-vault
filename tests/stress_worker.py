@@ -25,7 +25,7 @@ import sys
 import time
 from pathlib import Path
 
-from agent_vault.cli import main
+from diarist.cli import main
 
 
 def run(*args: str) -> tuple[int, str, str]:

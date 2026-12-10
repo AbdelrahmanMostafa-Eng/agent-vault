@@ -11,25 +11,26 @@ from pathlib import Path
 
 import pytest
 
-import agent_vault.lifecycle as lifecycle_module
-from agent_vault import archive as archive_module
-from agent_vault import db, fs
-from agent_vault.errors import (
-    AgentVaultError,
+import diarist.lifecycle as lifecycle_module
+from diarist import archive as archive_module
+from diarist import db, fs
+from diarist.errors import (
+    DiaristError,
     LifecycleError,
     RecoveryRequiredError,
     RepositoryError,
 )
-from agent_vault.lifecycle import backup, migrate, restore, rotate_key, status, verify
-from agent_vault.storage import (
+from diarist.lifecycle import backup, migrate, restore, rotate_key, status, verify
+from diarist.storage import (
     add_memory,
     database_path,
     ensure_initialized,
     fetch_state,
     initialize,
     key_path,
+    repository_dir,
 )
-from agent_vault.validation import ValidationError
+from diarist.validation import ValidationError
 from tests.conftest import insert_raw_memory, make_memory, sql
 from tests.helpers import IS_WINDOWS, copy_fixture, fixture_info, restrict_tree
 
@@ -40,7 +41,7 @@ def test_lifecycle_status_verify_backup_restore_and_rotation(tmp_path: Path, pro
     add_memory(project, make_memory("lifecycle", content="keep me"))
     assert status(project)["memory_count"] == 1
     assert verify(project)["status"] == "ok"
-    archive = tmp_path / "agent-vault-test-backup.zip"
+    archive = tmp_path / "diarist-test-backup.zip"
     result = backup(project, archive)
     assert result["memory_count"] == 1
     before = key_path(project).read_bytes()
@@ -84,7 +85,7 @@ def test_verify_detects_database_corruption(project: Path) -> None:
 
 def test_lifecycle_status_partial_and_unsafe_paths(tmp_path: Path) -> None:
     partial = tmp_path / "partial"
-    (partial / ".agentvault").mkdir(parents=True)
+    (repository_dir(partial)).mkdir(parents=True)
     assert status(partial)["initialized"] is False
     bad = tmp_path / "bad"
     bad.write_text("not a directory")
@@ -160,7 +161,7 @@ def test_rotate_key_reports_corrupt_ciphertext(project: Path) -> None:
     with pytest.raises(LifecycleError, match="rotation failed"):
         rotate_key(project)
     assert key_path(project).read_bytes() == before
-    assert not (project / ".agentvault" / "context.key.pending").exists()
+    assert not (repository_dir(project) / "context.key.pending").exists()
 
 
 def test_restore_force_replaces_existing_repository(tmp_path: Path) -> None:
@@ -220,7 +221,7 @@ def test_lifecycle_integrity_database_and_symlink_errors(tmp_path: Path, project
         return
     other = tmp_path / "linked"
     other.mkdir()
-    (other / ".agentvault").symlink_to(project / ".agentvault", target_is_directory=True)
+    (repository_dir(other)).symlink_to(repository_dir(project), target_is_directory=True)
     with pytest.raises(RepositoryError, match="safe directory"):
         verify(other)
 
@@ -228,7 +229,7 @@ def test_lifecycle_integrity_database_and_symlink_errors(tmp_path: Path, project
 def test_lifecycle_status_rejects_unsafe_storage_path(tmp_path: Path) -> None:
     root = tmp_path / "project"
     root.mkdir()
-    (root / ".agentvault").write_text("bad")
+    (repository_dir(root)).write_text("bad")
     with pytest.raises(LifecycleError, match="safe directory"):
         status(root)
 
@@ -238,7 +239,7 @@ def test_interrupted_rotation_prepared_state_is_recovered(project: Path) -> None
     add_memory(project, make_memory("recover"))
     legacy = project.parent / "legacy"
     copy_fixture("schema-1.1", legacy)
-    storage = legacy / ".agentvault"
+    storage = repository_dir(legacy)
     journal = storage / ".rotation-interrupted"
     journal.mkdir(mode=0o700)
     shutil.copy2(storage / "context.db", journal / "old.db")
@@ -261,7 +262,7 @@ def test_invalid_rotation_journal_fails_closed(project: Path) -> None:
     """
     add_memory(project, make_memory("kept"))
     before = database_path(project).read_bytes()
-    journal = project / ".agentvault" / ".rotation-invalid"
+    journal = repository_dir(project) / ".rotation-invalid"
     journal.mkdir(mode=0o700)
     (journal / "journal.json").write_text("{}", encoding="utf-8")
     ensure_initialized(project)
@@ -320,7 +321,7 @@ def test_restore_rejects_archive_parent_symlink(
     shutil.copy2(archive, real_parent / "backup.zip")
     alias = tmp_path / "alias"
     alias.symlink_to(real_parent, target_is_directory=True)
-    import agent_vault.validation as validation_module
+    import diarist.validation as validation_module
 
     monkeypatch.setattr(validation_module, "trusted_link", lambda path: False)
     with pytest.raises(ValidationError, match="archive parent"):
@@ -331,7 +332,7 @@ def test_rotation_recovery_rejects_unsafe_and_committed_journals(project: Path) 
     """Links inside a 1.0.0 rotation leftover are never followed or trusted."""
     add_memory(project, make_memory("safe"))
     before = database_path(project).read_bytes()
-    unsafe = project / ".agentvault" / ".rotation-unsafe"
+    unsafe = repository_dir(project) / ".rotation-unsafe"
     unsafe.mkdir(mode=0o700)
     (unsafe / "journal.json").write_text(json.dumps({"state": "committed"}), encoding="utf-8")
     if not IS_WINDOWS:
@@ -431,7 +432,7 @@ def test_lifecycle_integrity_and_repository_validation_branches(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add_memory(project, make_memory("validation"))
-    from agent_vault.crypto import load_key
+    from diarist.crypto import load_key
 
     master = load_key(key_path(project))
     with monkeypatch.context() as context:
@@ -448,7 +449,7 @@ def test_lifecycle_integrity_and_repository_validation_branches(
     # A schema 1.0 database is no longer refused: restore migrates it.
     legacy = copy_fixture("schema-1.0", tmp_path / "legacy")
     summary = archive_module.summarize_database(
-        legacy / ".agentvault" / "context.db", load_key(legacy / ".agentvault" / "context.key")
+        repository_dir(legacy) / "context.db", load_key(repository_dir(legacy) / "context.key")
     )
     assert summary.schema_version == "1.0" and summary.memory_count == 3
     archive = tmp_path / "mismatch.zip"
@@ -491,7 +492,7 @@ def test_restore_missing_archive_and_memory_count_mismatch(
     monkeypatch.setattr(lifecycle_module, "check_contents", lambda session: (99, []))
     with pytest.raises(LifecycleError, match="memory count"):
         restore(tmp_path / "count-target", archive)
-    assert not (tmp_path / "count-target" / ".agentvault").exists()
+    assert not (tmp_path / "count-target" / ".diarist").exists()
 
 
 def test_key_rotation_failure_before_and_after_journal(
@@ -521,7 +522,7 @@ def test_key_rotation_failure_before_and_after_journal(
         with pytest.raises(OSError):
             rotate_key(project)
     assert key_path(project).read_bytes() == before
-    assert not (project / ".agentvault" / "context.key.pending").exists()
+    assert not (repository_dir(project) / "context.key.pending").exists()
     assert sorted(memory.id for memory in fetch_state(project).memories) == ["one", "two"]
     assert verify(project)["status"] == "ok"
 
@@ -533,7 +534,7 @@ def test_integrity_and_repository_database_error_boundaries(
         context.setattr(db, "integrity_problems", lambda connection: ["not ok"])
         with pytest.raises(LifecycleError, match="integrity check failed"):
             verify(project)
-    from agent_vault.crypto import load_key
+    from diarist.crypto import load_key
 
     database_path(project).write_bytes(b"x" * 8192)
     with pytest.raises(RepositoryError):
@@ -547,7 +548,7 @@ def test_backup_and_restore_path_boundaries(tmp_path: Path, project: Path) -> No
         return
     destination = tmp_path / "destination"
     destination.mkdir()
-    (destination / ".agentvault").symlink_to(project / ".agentvault", target_is_directory=True)
+    (repository_dir(destination)).symlink_to(repository_dir(project), target_is_directory=True)
     with pytest.raises(LifecycleError, match="must not be a symlink"):
         restore(destination, valid, overwrite=True)
 
@@ -580,7 +581,7 @@ def test_archive_unsafe_member_and_manifest_field_validation(tmp_path: Path, pro
 def test_rotation_recovery_manual_intervention_error(tmp_path: Path) -> None:
     """When verified copies disagree, recovery stops and keeps every file."""
     root = copy_fixture("schema-1.1", tmp_path / "project")
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     journal = storage / ".rotation-ambiguous"
     journal.mkdir(mode=0o700)
     shutil.copy2(storage / "context.db", journal / "old.db")
@@ -604,7 +605,7 @@ def test_rotation_recovery_manual_intervention_error(tmp_path: Path) -> None:
 def test_rotation_leftover_with_more_memories_wins(tmp_path: Path) -> None:
     """A verified leftover copy that is a superset of the live vault is installed."""
     root = copy_fixture("schema-1.1", tmp_path / "project")
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     journal = storage / ".rotation-superset"
     journal.mkdir(mode=0o700)
     shutil.copy2(storage / "context.db", journal / "old.db")
@@ -621,8 +622,8 @@ def test_rotation_leftover_with_more_memories_wins(tmp_path: Path) -> None:
 def test_final_crypto_path_and_lock_failure_branches(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import agent_vault.locking as locking_module
-    from agent_vault.storage import repository_lock
+    import diarist.locking as locking_module
+    from diarist.storage import repository_lock
 
     with monkeypatch.context() as context:
         context.setattr(
@@ -661,7 +662,7 @@ def test_status_reports_without_decrypting(project: Path) -> None:
 
 def test_errors_share_one_base_class() -> None:
     for error in (LifecycleError, RepositoryError, ValidationError, RecoveryRequiredError):
-        assert issubclass(error, AgentVaultError)
+        assert issubclass(error, DiaristError)
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="POSIX permission bits")

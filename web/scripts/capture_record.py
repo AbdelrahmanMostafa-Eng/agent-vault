@@ -4,7 +4,7 @@
     python web/scripts/capture_record.py --check    # validates the committed capture
 
 Everything shown in the record view comes from this script running the real
-CLI (``python -m agent_vault`` from this repository) on synthetic data in a
+CLI (``python -m diarist`` from this repository) on synthetic data in a
 temporary directory. Nothing is typed in by hand. The ciphertext differs on
 every run because the key and the Fernet IV are random; the key itself is never
 written out.
@@ -18,7 +18,6 @@ import datetime
 import json
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -41,7 +40,7 @@ MEMORY: dict[str, Any] = {
 def run(*args: str, cwd: Path) -> str:
     env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
     result = subprocess.run(
-        [sys.executable, "-m", "agent_vault", *args],
+        [sys.executable, "-m", "diarist", *args],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -49,7 +48,7 @@ def run(*args: str, cwd: Path) -> str:
         check=False,
     )
     if result.returncode != 0:
-        raise SystemExit(f"agent-vault {' '.join(args)} failed: {result.stderr}")
+        raise SystemExit(f"diarist {' '.join(args)} failed: {result.stderr}")
     return result.stdout
 
 
@@ -79,7 +78,7 @@ def capture(work: Path) -> dict[str, Any]:
             [
                 sys.executable,
                 "-m",
-                "agent_vault",
+                "diarist",
                 "record",
                 "--stdin",
                 "--kind",
@@ -100,7 +99,7 @@ def capture(work: Path) -> dict[str, Any]:
     memory_id = recorded["memory"]["id"]
     fetch_text = run("fetch", ".", "--pretty", cwd=project)
     version = run("--version", cwd=work).strip()
-    database = project / ".agentvault" / "context.db"
+    database = project / ".diarist" / "context.db"
     with closing(sqlite3.connect(database)) as connection:
         row = connection.execute(
             "SELECT id, created_at, sort_key, kind_token, payload, rowid "
@@ -210,7 +209,7 @@ def capture(work: Path) -> dict[str, Any]:
         ]
     return {
         "captured_with": version,
-        "command": "agent-vault fetch . --pretty",
+        "command": "diarist fetch . --pretty",
         "database_bytes": len(raw),
         "page_size": page_size,
         "record_offset": start,
@@ -304,14 +303,9 @@ def shape(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def capture_fresh() -> dict[str, Any]:
-    # A fixed path, so the root_path shown on the site reads cleanly.
-    work = Path(tempfile.gettempdir()) / "agent-vault-capture"
-    if work.exists():
-        shutil.rmtree(work)
-    try:
-        data = capture(work)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    # Each invocation owns its directory, including concurrent captures.
+    with tempfile.TemporaryDirectory(prefix="diarist-capture-") as temporary:
+        data = capture(Path(temporary))
     check(data)
     return data
 

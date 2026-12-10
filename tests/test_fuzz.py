@@ -19,7 +19,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from agent_vault.cli import main
+from diarist.cli import main
 from tests.helpers import copy_vault_tree
 
 SETTINGS = settings(
@@ -76,7 +76,7 @@ def test_damaged_database_is_reported_never_crashes(template: Path, data: st.Dat
 
     with tempfile.TemporaryDirectory() as temporary:
         root = _fresh(template, Path(temporary))
-        database = root / ".agentvault" / "context.db"
+        database = root / ".diarist" / "context.db"
         content = bytearray(database.read_bytes())
         operation = data.draw(st.sampled_from(["flip", "truncate", "zero-page", "garbage-tail"]))
         rng = random.Random(data.draw(st.integers(0, 2**32)))
@@ -96,7 +96,7 @@ def test_damaged_database_is_reported_never_crashes(template: Path, data: st.Dat
         cli("status", str(root))
         if verified[0] == 0:
             assert fetched[0] == 0
-        assert not list((root / ".agentvault").glob(".staging-*"))
+        assert not list((root / ".diarist").glob(".staging-*"))
 
 
 journal_contents = st.one_of(
@@ -132,7 +132,7 @@ def test_junk_rotation_leftovers_never_cost_a_memory(
 
     with tempfile.TemporaryDirectory() as temporary:
         root = _fresh(template, Path(temporary))
-        storage = root / ".agentvault"
+        storage = root / ".diarist"
         expected = json.loads(cli("fetch", str(root))[1])["memories"]
         leftover = storage / f".rotation-{seed:x}"
         leftover.mkdir()
@@ -177,7 +177,7 @@ def test_damaged_archive_restores_completely_or_not_at_all(
         if code == 0:
             assert cli("verify", str(target))[0] == 0
         else:
-            assert not (target / ".agentvault").exists()
+            assert not (target / ".diarist").exists()
             assert not [path for path in target.iterdir()] if target.exists() else True
 
 
@@ -240,4 +240,4 @@ def test_hostile_archive_structures_are_refused(tmp_path: Path, archive: Path, c
     target = tmp_path / "target"
     code, _, err = cli("restore", str(path), "--path", str(target))
     assert code == 1, err
-    assert not (target / ".agentvault").exists()
+    assert not (target / ".diarist").exists()

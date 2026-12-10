@@ -1,6 +1,25 @@
 # Changelog
 
-All notable changes to Agent-Vault are documented here.
+All notable changes to Diarist are documented here.
+
+## [2.0.0] - 2026-12-10
+
+Agent-Vault is now Diarist. The Python distribution, module and CLI are named
+`diarist`. New vaults live in `.diarist`. Existing vaults and backup archives
+from 1.0.0 and 1.1.0 retain their encryption and database formats.
+
+1. Stop the old clients, including 1.0.0 readers, and install Diarist for each client.
+2. Run `diarist verify PATH`. To keep a separate backup, use
+   `diarist backup PRIVATE_ARCHIVE --path PATH` with a fresh destination.
+3. Run `diarist migrate-name PATH`. The exclusive vault lock covers verification,
+   the atomic directory move, and verification at the new name. If interrupted,
+   repeat the command. If both directories exist, preserve them in separate
+   project directories and verify each before choosing which one to use.
+4. Update integrations to call `diarist` and set `DIARIST_LOCK_TIMEOUT` or
+   `DIARIST_DEBUG` as needed. The old `agent-vault` command warns on stderr.
+   The old `AGENT_VAULT_*` variables work when their new equivalents are unset.
+5. Restore a 1.x archive with `diarist restore ARCHIVE --path NEW_PROJECT`.
+   Folder renaming is independent of the existing `diarist migrate` schema upgrade.
 
 ## [1.1.0] - 2026-12-06
 

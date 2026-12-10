@@ -1,4 +1,4 @@
-"""Run the Agent-Vault CLI, killing the process at a chosen crash point.
+"""Run the Diarist CLI, killing the process at a chosen crash point.
 
     python tests/crash_driver.py trace -- CLI ARGS...
     python tests/crash_driver.py crash STEP OCCURRENCE -- CLI ARGS...
@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import sys
 
-import agent_vault.fs as fs
+import diarist.fs as fs
 
 CRASH_EXIT_CODE = 86
 
@@ -38,7 +38,7 @@ def main() -> int:
             os._exit(CRASH_EXIT_CODE)
 
     fs.durable_step = hook
-    from agent_vault.cli import main as cli_main
+    from diarist.cli import main as cli_main
 
     return cli_main(cli_args)
 

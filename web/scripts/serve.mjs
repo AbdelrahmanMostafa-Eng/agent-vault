@@ -10,7 +10,7 @@
  */
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { dirname, extname, join, normalize, resolve as resolvePath } from "node:path";
+import { dirname, extname, join, posix, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
@@ -88,7 +88,7 @@ function headersFor(pathname) {
 
 /** @param {string} pathname */
 function resolve(pathname) {
-  const clean = normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, "");
+  const clean = posix.normalize(decodeURIComponent(pathname).replaceAll("\\", "/")).replace(/^(\.\.[/\\])+/, "");
   const candidates = clean === "/" ? ["index.html"] : [clean.slice(1), `${clean.slice(1)}.html`];
   for (const candidate of candidates) {
     const file = join(ROOT, candidate);

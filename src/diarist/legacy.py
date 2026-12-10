@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import db, fs, schema
 from .crypto import derive_keys, key_fingerprint, load_key
-from .errors import AgentVaultError, RecoveryRequiredError, RepositoryError
+from .errors import DiaristError, RecoveryRequiredError, RepositoryError
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
@@ -39,6 +39,7 @@ from .vault import (
     make_root_temp_dir,
     move_aside_legacy_rotations,
     read_project,
+    select_paths,
     stored_key_id,
 )
 
@@ -87,7 +88,7 @@ def probe_pair(database: Path, key: Path, scratch: Path) -> Probe | None:
             else:
                 ids = [decode_legacy_row(row, master).id for row in legacy_rows(connection)]
             db.set_rollback_journal(connection)
-    except (AgentVaultError, OSError, ValueError):
+    except (DiaristError, OSError, ValueError):
         return None
     return Probe(database, key, project["project_id"], frozenset(ids), copy)
 
@@ -143,7 +144,7 @@ def _live_is_current(paths: VaultPaths) -> bool:
     try:
         with db.connect(paths.db, read_only=True) as connection:
             return schema.read_version(connection) >= schema.CURRENT_VERSION
-    except AgentVaultError:
+    except DiaristError:
         return False
 
 
@@ -207,12 +208,12 @@ def recover_rotation(paths: VaultPaths) -> None:
 def recover_restore(root: Path) -> tuple[str | None, list[str]]:
     """Put back the vault that a killed 1.0.0 ``restore --force`` moved aside.
 
-    Runs only when ``.agentvault`` does not exist. The moved-aside vault
+    Runs only when ``.diarist`` does not exist. The moved-aside vault
     (``.agentvault.previous-*``) is preferred; a staged restore copy is used
     only if no previous copy verifies. Leftovers that are not installed are
     kept (they may be the only copy of an archive) and made Git-ignored.
     """
-    paths = VaultPaths(root)
+    paths = select_paths(root)
     if paths.storage.exists():
         return None, [str(path) for path in legacy_restore_leftovers(root)]
     leftovers = legacy_restore_leftovers(root)
@@ -235,7 +236,7 @@ def recover_restore(root: Path) -> tuple[str | None, list[str]]:
             if len(verified) > 1:
                 raise RecoveryRequiredError(
                     "Several interrupted 1.0.0 restores were found and more than one verifies; "
-                    "all files were kept. Move the one you want to .agentvault and run verify."
+                    "all files were kept. Move the one you want to .diarist and run verify."
                 )
         if chosen is None:
             raise RecoveryRequiredError(

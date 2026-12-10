@@ -15,15 +15,15 @@ from pathlib import Path
 
 import pytest
 
-import agent_vault.archive as archive_module
-import agent_vault.cli as cli_module
-import agent_vault.legacy as legacy_module
-import agent_vault.lifecycle as lifecycle_module
-import agent_vault.locking as locking_module
-import agent_vault.vault as vault_module
-from agent_vault import _winsec, db, fs, gitguard, schema
-from agent_vault.crypto import EncryptionError, create_key, encrypt_payload, load_key
-from agent_vault.errors import (
+import diarist.archive as archive_module
+import diarist.cli as cli_module
+import diarist.legacy as legacy_module
+import diarist.lifecycle as lifecycle_module
+import diarist.locking as locking_module
+import diarist.vault as vault_module
+from diarist import _winsec, db, fs, gitguard, schema
+from diarist.crypto import EncryptionError, create_key, encrypt_payload, load_key
+from diarist.errors import (
     LifecycleError,
     RecoveryRequiredError,
     RepositoryError,
@@ -31,16 +31,16 @@ from agent_vault.errors import (
     VaultBusyError,
     describe_os_error,
 )
-from agent_vault.lifecycle import backup, restore, rotate_key, status, verify
-from agent_vault.locking import VaultLock, lock_timeout
-from agent_vault.storage import add_memory, fetch_state, initialize, list_memories
-from agent_vault.validation import (
+from diarist.lifecycle import backup, restore, rotate_key, status, verify
+from diarist.locking import VaultLock, lock_timeout
+from diarist.storage import add_memory, fetch_state, initialize, list_memories, repository_dir
+from diarist.validation import (
     normalize_root,
     reject_symlink,
     validate_archive_path,
     validate_tags,
 )
-from agent_vault.vault import VaultPaths, open_vault, resolve_key, validate_project_row
+from diarist.vault import VaultPaths, open_vault, resolve_key, validate_project_row
 from tests.conftest import insert_raw_memory, make_memory, sql, vault_keys
 from tests.helpers import IS_WINDOWS, copy_fixture, copy_vault_tree, run_cli
 
@@ -70,9 +70,9 @@ def test_fs_link_and_permission_failures(tmp_path: Path, monkeypatch: pytest.Mon
         context.setattr(
             fs._winsec, "protect_directory", _raise(PermissionError(errno.EPERM, "denied"))
         )
-        with pytest.raises(RepositoryError, match="Unable to restrict Agent-Vault file"):
+        with pytest.raises(RepositoryError, match="Unable to restrict Diarist file"):
             fs.harden_file(target)
-        with pytest.raises(RepositoryError, match="Unable to restrict Agent-Vault directory"):
+        with pytest.raises(RepositoryError, match="Unable to restrict Diarist directory"):
             fs.harden_dir(tmp_path)
     with pytest.raises(RepositoryError, match="not a directory"):
         fs.harden_dir(target)
@@ -148,18 +148,18 @@ def test_fs_gitignore_tree_and_samefile_edges(
 
 
 def test_lock_timeout_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AGENT_VAULT_LOCK_TIMEOUT", "")
+    monkeypatch.setenv("DIARIST_LOCK_TIMEOUT", "")
     assert lock_timeout() == locking_module.DEFAULT_TIMEOUT
-    monkeypatch.setenv("AGENT_VAULT_LOCK_TIMEOUT", "2.5")
+    monkeypatch.setenv("DIARIST_LOCK_TIMEOUT", "2.5")
     assert lock_timeout() == 2.5
     for bad in ("abc", "-1", "nan", "1e9"):
-        monkeypatch.setenv("AGENT_VAULT_LOCK_TIMEOUT", bad)
-        with pytest.raises(RepositoryError, match="AGENT_VAULT_LOCK_TIMEOUT"):
+        monkeypatch.setenv("DIARIST_LOCK_TIMEOUT", bad)
+        with pytest.raises(RepositoryError, match="DIARIST_LOCK_TIMEOUT"):
             lock_timeout()
 
 
 def test_lock_failure_paths(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    storage = project / ".agentvault"
+    storage = repository_dir(project)
     lock = VaultLock(storage, exclusive=True, timeout=1)
     with lock:
         with pytest.raises(RepositoryError, match="already held"):
@@ -195,7 +195,7 @@ def test_lock_failure_paths(project: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_busy_vault_reports_clearly(project: Path) -> None:
-    storage = project / ".agentvault"
+    storage = repository_dir(project)
     with VaultLock(storage, exclusive=True, timeout=1):
         with pytest.raises(VaultBusyError, match="busy"):
             VaultLock(storage, exclusive=False, timeout=0.05).acquire()
@@ -255,10 +255,17 @@ def test_cli_maps_unexpected_lower_level_errors(
 def test_cli_debug_mode_prints_the_traceback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setenv("AGENT_VAULT_DEBUG", "1")
+    monkeypatch.setenv("DIARIST_DEBUG", "1")
     monkeypatch.setattr(cli_module, "status", _raise(ZeroDivisionError("boom")))
     assert cli_module.main(["status", str(tmp_path)]) == 1
     assert "Traceback" in capsys.readouterr().err
+    monkeypatch.delenv("DIARIST_DEBUG")
+    monkeypatch.setenv("AGENT_VAULT_DEBUG", "1")
+    assert cli_module.main(["status", str(tmp_path)]) == 1
+    assert "Traceback" in capsys.readouterr().err
+    monkeypatch.setenv("DIARIST_DEBUG", "")
+    assert cli_module.main(["status", str(tmp_path)]) == 1
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def test_silence_stdout_tolerates_missing_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -317,7 +324,7 @@ def test_key_fingerprint_problems(tmp_path: Path, project: Path) -> None:
 
 
 def test_writers_remove_orphaned_temporaries(project: Path) -> None:
-    storage = project / ".agentvault"
+    storage = repository_dir(project)
     orphan = storage / ".context.db.0123456789abcdef.tmp"
     orphan.write_bytes(b"left by a crash")
     staging = storage / ".staging-abc"
@@ -329,7 +336,7 @@ def test_writers_remove_orphaned_temporaries(project: Path) -> None:
 def test_reads_continue_when_gitignore_cannot_be_written(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (project / ".agentvault" / ".gitignore").unlink()
+    (repository_dir(project) / ".gitignore").unlink()
     monkeypatch.setattr(fs, "ensure_self_ignoring", _raise(OSError(errno.EROFS, "read-only")))
     assert fetch_state(project).memories == ()
 
@@ -384,7 +391,7 @@ def test_initialize_races_and_cleanup_failures(
         context.setattr(fs, "remove_tree", _raise(OSError(errno.EBUSY, "busy")))
         with pytest.raises(RepositoryError, match="initialize"):
             initialize(other)
-    for leftover in other.glob(".agentvault.tmp-*"):
+    for leftover in other.glob(".diarist.tmp-*"):
         shutil.rmtree(leftover)
     with monkeypatch.context() as context:
         context.setattr(vault_module.os, "rename", _raise(OSError(errno.EXDEV, "cross-device")))
@@ -403,7 +410,7 @@ def _db(path: Path, *statements: str) -> sqlite3.Connection:
 
 
 def test_schema_shape_refuses_foreign_layouts(tmp_path: Path, project: Path) -> None:
-    with closing(sqlite3.connect(project / ".agentvault" / "context.db")) as connection:
+    with closing(sqlite3.connect(repository_dir(project) / "context.db")) as connection:
         connection.execute("CREATE TRIGGER sneaky AFTER INSERT ON memories BEGIN SELECT 1; END")
         with pytest.raises(RepositoryError, match="triggers or views"):
             schema.check_shape(connection, schema.CURRENT_VERSION)
@@ -455,7 +462,7 @@ def test_sqlite_errors_translate_to_safe_messages(tmp_path: Path) -> None:
 
 
 def vault_keys_for(key_file: Path):  # type: ignore[no-untyped-def]
-    from agent_vault.crypto import derive_keys
+    from diarist.crypto import derive_keys
 
     return derive_keys(load_key(key_file)).payload
 
@@ -475,7 +482,7 @@ def test_crypto_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_validation_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from agent_vault.validation import validate_memory_dict
+    from diarist.validation import validate_memory_dict
 
     with pytest.raises(ValidationError, match="tags must be a list"):
         validate_memory_dict(
@@ -489,7 +496,7 @@ def test_validation_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         )
     with pytest.raises(ValidationError, match="must be text"):
         validate_tags([7])  # type: ignore[list-item]
-    import agent_vault.validation as validation_module
+    import diarist.validation as validation_module
 
     with monkeypatch.context() as context:
         context.setattr(validation_module, "is_link", _raise(OSError(errno.EACCES, "denied")))
@@ -588,7 +595,7 @@ def test_verify_warns_about_legacy_text_and_hard_links(tmp_path: Path, project: 
         },
     )
     assert run_cli("verify", "--repair", str(project)).returncode == 0
-    os.link(project / ".agentvault" / "context.key", tmp_path / "linked.key")
+    os.link(repository_dir(project) / "context.key", tmp_path / "linked.key")
     warnings = verify(project)["warnings"]
     assert any("older version" in warning for warning in warnings)
     assert any("hard links" in warning for warning in warnings)
@@ -615,13 +622,13 @@ def test_backup_destination_edges(
     paths = VaultPaths(project)
     with monkeypatch.context() as context:
         context.setattr(fs, "same_file", lambda first, second: second == paths.storage)
-        with pytest.raises(LifecycleError, match="inside an Agent-Vault directory"):
+        with pytest.raises(LifecycleError, match="inside a Diarist directory"):
             lifecycle_module.check_backup_destination(tmp_path / "x.zip", paths)
     existing = tmp_path / "existing.zip"
     existing.write_bytes(b"x")
     with monkeypatch.context() as context:
         context.setattr(fs, "same_file", lambda first, second: second == paths.key)
-        with pytest.raises(LifecycleError, match="inside an Agent-Vault directory"):
+        with pytest.raises(LifecycleError, match="inside a Diarist directory"):
             lifecycle_module.check_backup_destination(existing, paths)
     with monkeypatch.context() as context:
         context.setattr(Path, "mkdir", _raise(PermissionError(errno.EACCES, "denied")))
@@ -671,14 +678,14 @@ def test_restore_edge_failures(
         context.setattr(lifecycle_module, "check_contents", lambda session: (99, []))
         with pytest.raises(LifecycleError, match="memory count does not match"):
             restore(tmp_path / "drift", archive)
-    assert not (tmp_path / "drift" / ".agentvault").exists()
+    assert not (tmp_path / "drift" / ".diarist").exists()
     with monkeypatch.context() as context:
         context.setattr(
             lifecycle_module, "check_contents", _raise(LifecycleError("index is damaged"))
         )
         with pytest.raises(LifecycleError, match="nothing was changed: index is damaged"):
             restore(tmp_path / "unverified", archive)
-    assert not (tmp_path / "unverified" / ".agentvault").exists()
+    assert not (tmp_path / "unverified" / ".diarist").exists()
     with monkeypatch.context() as context:
         context.setattr(Path, "mkdir", _raise(PermissionError(errno.EACCES, "denied")))
         with pytest.raises(LifecycleError, match="restore destination directory"):
@@ -692,7 +699,7 @@ def test_restore_force_over_a_damaged_vault_keeps_a_raw_copy(tmp_path: Path, pro
     archive = tmp_path / "other.zip"
     backup(other, archive)
     add_memory(project, make_memory("damaged"))
-    database = project / ".agentvault" / "context.db"
+    database = repository_dir(project) / "context.db"
     database.write_bytes(database.read_bytes()[:2048])
     result = restore(project, archive, overwrite=True)
     raw = Path(result["previous_vault_backup"])
@@ -708,7 +715,7 @@ def test_restore_force_over_a_legacy_vault_and_a_vault_with_sidecars(
     backup(project, archive)
     result = restore(legacy, archive, overwrite=True)
     assert Path(result["previous_vault_backup"]).is_file()
-    assert not Path(f"{legacy / '.agentvault' / 'context.db'}-wal").exists()
+    assert not Path(f"{repository_dir(legacy) / 'context.db'}-wal").exists()
     assert verify(legacy)["status"] == "ok"
 
 
@@ -739,12 +746,12 @@ def test_rotation_cleanup_when_pending_key_cannot_be_removed(
     monkeypatch.undo()
     assert fetch_state(project).memories
     assert run_cli("record", "next write finalizes", "--path", str(project)).returncode == 0
-    assert not (project / ".agentvault" / "context.key.pending").exists()
+    assert not (repository_dir(project) / "context.key.pending").exists()
 
 
 def test_status_without_key_or_database(tmp_path: Path) -> None:
     initialize(tmp_path)
-    (tmp_path / ".agentvault" / "context.key").unlink()
+    (repository_dir(tmp_path) / "context.key").unlink()
     report = status(tmp_path)
     assert report["initialized"] is False and report["database_exists"] is True
 
@@ -791,9 +798,9 @@ def test_archive_reader_edges(
 def test_archive_writer_edges(
     tmp_path: Path, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_vault.crypto import load_key as load
+    from diarist.crypto import load_key as load
 
-    database = project / ".agentvault" / "context.db"
+    database = repository_dir(project) / "context.db"
     other = tmp_path / "other.key"
     create_key(other)
     with pytest.raises(LifecycleError, match="does not belong"):
@@ -805,7 +812,7 @@ def test_archive_writer_edges(
     destination = tmp_path / "race.zip"
     snapshot = tmp_path / "snapshot.db"
     archive_module.snapshot_database(database, snapshot)
-    master = load(project / ".agentvault" / "context.key")
+    master = load(repository_dir(project) / "context.key")
     manifest = archive_module.build_manifest(snapshot, master)
     verify = archive_module.verify_archive
 
@@ -824,7 +831,7 @@ def test_archive_writer_edges(
 
 def test_legacy_probe_and_restore_edges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = copy_fixture("schema-1.1", tmp_path / "project")
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     with monkeypatch.context() as context:
@@ -839,10 +846,10 @@ def test_legacy_probe_and_restore_edges(tmp_path: Path, monkeypatch: pytest.Monk
     other_key = tmp_path / "other.key"
     create_key(other_key)
     assert (
-        legacy_module.probe_pair(current / ".agentvault" / "context.db", other_key, scratch) is None
+        legacy_module.probe_pair(repository_dir(current) / "context.db", other_key, scratch) is None
     )
     probe = legacy_module.probe_pair(
-        current / ".agentvault" / "context.db", current / ".agentvault" / "context.key", scratch
+        repository_dir(current) / "context.db", repository_dir(current) / "context.key", scratch
     )
     assert probe is not None and probe.memory_ids == frozenset()
     file_leftover = storage / ".rotation-file"
@@ -863,7 +870,7 @@ def test_legacy_probe_and_restore_edges(tmp_path: Path, monkeypatch: pytest.Monk
 
 def test_legacy_rotation_replaces_a_live_database_that_has_sidecars(tmp_path: Path) -> None:
     root = copy_fixture("rotation-crash-5", tmp_path / "project")
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     Path(f"{storage / 'context.db'}-journal").write_bytes(b"")
     (storage / "context.key").unlink()
     expected = {
@@ -908,7 +915,7 @@ def test_snapshot_and_open_failures_surface_as_errors(project: Path, tmp_path: P
 
 
 def test_unwritable_key_file_payload_bytes(project: Path) -> None:
-    key = load_key(project / ".agentvault" / "context.key")
+    key = load_key(repository_dir(project) / "context.key")
     assert isinstance(key, bytes)
     assert encrypt_payload(vault_keys(project).payload, "x")
 
@@ -925,8 +932,8 @@ def test_normalize_root_resolves_user_symlinks(tmp_path: Path) -> None:
 
 def test_repair_removes_stale_temporary_directories(tmp_path: Path) -> None:
     initialize(tmp_path)
-    stale = tmp_path / ".agentvault.tmp-0123456789abcdef"
-    fresh = tmp_path / ".agentvault.tmp-fedcba9876543210"
+    stale = tmp_path / ".diarist.tmp-0123456789abcdef"
+    fresh = tmp_path / ".diarist.tmp-fedcba9876543210"
     for directory in (stale, fresh):
         directory.mkdir()
         (directory / "context.key").write_bytes(b"left by a killed init")
@@ -1002,7 +1009,7 @@ def test_central_directory_check_refuses_malformed_end_records(tmp_path: Path) -
 
 
 def test_read_only_lock_fallback_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import agent_vault.locking as locking
+    import diarist.locking as locking
 
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -1030,7 +1037,7 @@ def test_legacy_layouts_need_their_keys_and_tag_reference(tmp_path: Path) -> Non
     from tests.helpers import copy_fixture
 
     root = copy_fixture("schema-1.1", tmp_path / "project")
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     with closing(sqlite3.connect(database)) as connection:
         connection.executescript(
             """
@@ -1115,7 +1122,7 @@ def test_stale_temporary_directory_cleanup_branches(
 ) -> None:
     import time
 
-    from agent_vault.vault import discard_root_temp_dir, make_root_temp_dir
+    from diarist.vault import discard_root_temp_dir, make_root_temp_dir
 
     root = tmp_path / "project"
     root.mkdir()
@@ -1127,7 +1134,7 @@ def test_stale_temporary_directory_cleanup_branches(
                 os.utime(path, (long_ago, long_ago))
 
     building = make_root_temp_dir(root)  # this process holds its lock
-    abandoned = root / ".agentvault.tmp-00000000000000000000000000000001"
+    abandoned = root / ".diarist.tmp-00000000000000000000000000000001"
     abandoned.mkdir(mode=0o700)
     (abandoned / ".operation.lock").write_bytes(b"")
     try:
@@ -1146,7 +1153,7 @@ def test_stale_temporary_directory_cleanup_branches(
 
 
 def test_restore_switch_removes_journal_files_of_the_old_database(project: Path) -> None:
-    from agent_vault.vault import VaultPaths
+    from diarist.vault import VaultPaths
 
     paths = VaultPaths(project)
     for suffix in ("-journal", "-wal", "-shm"):
@@ -1161,7 +1168,7 @@ def test_verify_archive_refuses_damage_and_manifest_differences(
 ) -> None:
     import zipfile
 
-    from agent_vault.lifecycle import backup
+    from diarist.lifecycle import backup
 
     archive = tmp_path / "vault.zip"
     backup(project, archive)
@@ -1199,7 +1206,7 @@ def test_central_directory_check_with_the_end_record_at_the_start() -> None:
 def test_installing_retries_a_rename_that_windows_refuses_briefly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import agent_vault.vault as vault_module
+    import diarist.vault as vault_module
 
     source = tmp_path / "source"
     source.mkdir()
@@ -1246,7 +1253,7 @@ def test_a_working_directory_that_cannot_be_locked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def unsupported(self: VaultLock) -> None:
-        raise RepositoryError("Unable to acquire the Agent-Vault operation lock: not supported")
+        raise RepositoryError("Unable to acquire the Diarist operation lock: not supported")
 
     monkeypatch.setattr(locking_module.VaultLock, "acquire", unsupported)
     with pytest.raises(RepositoryError, match="not supported"):
@@ -1272,6 +1279,10 @@ def test_leftovers_that_cannot_be_made_ignored_are_still_reported(
     result = status(root)
     assert result["interrupted_restore"] == [leftover.name]
     assert "verify" in result["repair"]
+    with pytest.raises(RecoveryRequiredError) as recovery:
+        fetch_state(root)
+    assert leftover.name in str(recovery.value)
+    assert result["repair"] in str(recovery.value)
     with pytest.raises(RecoveryRequiredError, match="interrupted restore"):
         vault_module.refuse_legacy_leftovers(root)
 
@@ -1282,7 +1293,7 @@ def test_a_busy_working_directory_lock_is_never_ignored(
     """Only "locks are not supported" lets a backup work unlocked; "busy" never does."""
 
     def busy(self: VaultLock) -> None:
-        raise VaultBusyError("Agent-Vault is busy")
+        raise VaultBusyError("Diarist is busy")
 
     monkeypatch.setattr(locking_module.VaultLock, "acquire", busy)
     with pytest.raises(VaultBusyError):
@@ -1294,7 +1305,7 @@ def test_search_tokens_are_plain_hmac_sha256() -> None:
     import hashlib
     import hmac
 
-    from agent_vault import crypto
+    from diarist import crypto
 
     key = bytes(range(32))
     expected = hmac.new(key, b"kind\x00decision", hashlib.sha256).hexdigest()

@@ -2,7 +2,7 @@
 
 ## What a backup contains
 
-`agent-vault backup ARCHIVE --path PROJECT` writes a ZIP archive with exactly
+`diarist backup ARCHIVE --path PROJECT` writes a ZIP archive with exactly
 three files:
 
 | File | Content |
@@ -44,9 +44,9 @@ when no backup is running (`.<archive name>.<hex>.tmp` and
 `.<archive name>.snapshot-<hex>`). What an interrupted 1.0.0 backup left is
 described in [Recovery](recovery.md).
 
-Refused destinations: anything inside a `.agentvault` directory, in any project,
+Refused destinations: anything inside a `.diarist` directory, in any project,
 or inside the folders an interrupted command leaves beside one
-(`.agentvault.tmp-*`, `.agentvault.previous-*`, `.agentvault.restore-*`),
+(`.diarist.tmp-*`, `.agentvault.previous-*`, `.agentvault.restore-*`),
 whatever the spelling (relative paths, `..`, symlinked routes, case variants);
 anything inside another project's vault directory seen under another name
 (through a bind mount or share; it is recognized by its database, key and lock
@@ -78,32 +78,32 @@ grow with the archive. Free disk space is checked before writing or extracting.
 ## Restore into a new directory
 
 ```bash
-agent-vault restore ~/agent-vault-backups/checkout-service.zip --path recovered
-agent-vault verify recovered
+diarist restore ~/diarist-backups/checkout-service.zip --path recovered
+diarist verify recovered
 ```
 
 The archive is extracted into a private temporary directory, every member is
 checked against the manifest, every memory is decrypted, and the copy is
 upgraded to the current format if it came from 1.0.0. The search index and sort
 keys are recomputed from the decrypted memories, and every check `verify` makes
-runs on the copy. Only then is the directory renamed to `.agentvault`, in one
+runs on the copy. Only then is the directory renamed to `.diarist`, in one
 step. If anything fails, nothing in the project changes. The stored project
 path is set to the new location.
 
 ## Restore over an existing vault
 
 ```bash
-agent-vault restore backup.zip --path . --force
+diarist restore backup.zip --path . --force
 ```
 
 With `--force`, the archive is staged and verified completely first. Then:
 
 1. The vault being replaced is saved as a verified backup in
-   `.agentvault/backups/pre-restore-<time>.zip`; if it cannot be verified
+   `.diarist/backups/pre-restore-<time>.zip`; if it cannot be verified
    (because it is damaged), its raw files are copied to
-   `.agentvault/backups/pre-restore-unverified-<time>-<id>/` instead.
+   `.diarist/backups/pre-restore-unverified-<time>-<id>/` instead.
    Leftovers of an interrupted Agent-Vault 1.0.0 key rotation in the vault being
-   replaced are moved to `.agentvault/backups/pre-restore-1.0.0-rotation-<time>-<id>/`.
+   replaced are moved to `.diarist/backups/pre-restore-1.0.0-rotation-<time>-<id>/`.
 2. The archive's key is written to `context.key.pending`.
 3. The database is replaced in one atomic rename.
 4. `context.key.pending` is renamed to `context.key`.
@@ -115,8 +115,8 @@ as `previous_vault_backup`, and moved 1.0.0 leftovers as
 
 ## Automatic backups
 
-Agent-Vault writes backups on its own in two cases, into
-`.agentvault/backups/`: before migrating a 1.0.0 vault to the current format
+Diarist writes backups on its own in two cases, into
+`.diarist/backups/`: before migrating a 1.0.0 vault to the current format
 (`pre-migration-<1.0 or 1.1>-<time>.zip`) and before `restore --force` replaces a vault
 (`pre-restore-<time>.zip`). They are never deleted automatically. `status`
 lists them, `verify` reminds you they exist, and `forget` names the ones that

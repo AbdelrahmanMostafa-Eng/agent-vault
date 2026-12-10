@@ -16,7 +16,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib";
 
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
 const PORT = 4197;
-const root = mkdtempSync(join(tmpdir(), "agent-vault-serve-"));
+const root = mkdtempSync(join(tmpdir(), "diarist-serve-"));
 const page = join(root, "index.html");
 
 /**

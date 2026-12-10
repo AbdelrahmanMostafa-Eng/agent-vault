@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-import agent_vault.vault as vault_module
-from agent_vault import db, fs, schema
-from agent_vault.crypto import EncryptionError, index_token, load_key
-from agent_vault.errors import RepositoryError, ValidationError
-from agent_vault.locking import VaultLock
-from agent_vault.storage import (
+import diarist.vault as vault_module
+from diarist import db, fs, schema
+from diarist.crypto import EncryptionError, index_token, load_key
+from diarist.errors import RepositoryError, ValidationError
+from diarist.locking import VaultLock
+from diarist.storage import (
     add_memory,
     database_path,
     database_schema_version,
@@ -29,7 +29,7 @@ from agent_vault.storage import (
     repository_lock,
     upgrade_schema,
 )
-from agent_vault.vault import validate_project_row
+from diarist.vault import validate_project_row
 from tests.conftest import insert_raw_memory, make_memory, sql, sql_value, vault_keys
 from tests.helpers import IS_WINDOWS, copy_fixture, fixture_info
 
@@ -39,7 +39,7 @@ posix_only = pytest.mark.skipif(IS_WINDOWS, reason="POSIX permission bits")
 def test_initialize_is_transactional_and_idempotency_safe(tmp_path: Path) -> None:
     metadata = initialize(tmp_path, "Test Project")
     assert metadata["name"] == "Test Project"
-    storage = tmp_path / ".agentvault"
+    storage = repository_dir(tmp_path)
     assert database_path(tmp_path).exists()
     if not IS_WINDOWS:
         assert stat.S_IMODE(storage.stat().st_mode) == 0o700
@@ -49,7 +49,7 @@ def test_initialize_is_transactional_and_idempotency_safe(tmp_path: Path) -> Non
 
 
 def test_initialize_rejects_partial_and_symlink_repositories(tmp_path: Path) -> None:
-    storage = tmp_path / ".agentvault"
+    storage = repository_dir(tmp_path)
     storage.mkdir()
     with pytest.raises(RepositoryError, match="already initialized"):
         initialize(tmp_path)
@@ -243,8 +243,8 @@ def test_initialize_cleans_temporary_repository_on_failure(
     monkeypatch.setattr(vault_module, "create_database", fail)
     with pytest.raises(RepositoryError, match="initialize"):
         initialize(tmp_path)
-    assert not list(tmp_path.glob(".agentvault.tmp-*"))
-    assert not (tmp_path / ".agentvault").exists()
+    assert not list(tmp_path.glob(".diarist.tmp-*"))
+    assert not (repository_dir(tmp_path)).exists()
 
 
 def test_database_schema_version_and_project_validation(project: Path) -> None:
@@ -268,7 +268,7 @@ def test_storage_write_and_migration_error_branches(
         raise sqlite3.DatabaseError("simulated")
 
     with monkeypatch.context() as context:
-        import agent_vault.storage as storage_module
+        import diarist.storage as storage_module
 
         context.setattr(storage_module, "insert_memory", failing_insert)
         with pytest.raises(RepositoryError, match="write"):
@@ -378,7 +378,7 @@ def test_ensure_initialized_reports_invalid_persisted_metadata(project: Path) ->
 
 def test_vault_lock_survives_replacement_of_the_lock_file(project: Path) -> None:
     """A lock taken on a lock file that was replaced must not be trusted."""
-    storage = project / ".agentvault"
+    storage = repository_dir(project)
     lock = VaultLock(storage, exclusive=True, timeout=1)
     real_is_current = lock._is_current
     calls = {"n": 0}
@@ -444,7 +444,7 @@ def test_memories_are_ordered_by_instant_not_by_spelling(tmp_path: Path, legacy:
     earlier = make_memory("earlier", created_at="2026-01-01T10:00:00+02:00")  # 08:00Z
     later = make_memory("later", created_at="2026-01-01T09:00:00Z")
     if legacy:
-        from agent_vault.crypto import encrypt
+        from diarist.crypto import encrypt
 
         master = load_key(key_path(root))
         for memory in (earlier, later):
@@ -475,9 +475,9 @@ def test_migration_rebuilds_every_table_whatever_the_1_x_layout(tmp_path: Path) 
 def test_migration_checks_the_new_layout_before_it_commits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agent_vault import schema
-    from agent_vault.crypto import load_key
-    from agent_vault.vault import migrate_database
+    from diarist import schema
+    from diarist.crypto import load_key
+    from diarist.vault import migrate_database
     from tests.helpers import copy_fixture
 
     root = copy_fixture("schema-1.1", tmp_path / "project")
@@ -489,9 +489,9 @@ def test_migration_checks_the_new_layout_before_it_commits(
         real_check(connection, version)
 
     monkeypatch.setattr(schema, "check_shape", refuse_new_layout)
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     with pytest.raises(RepositoryError, match="layout refused"):
-        migrate_database(database, load_key(root / ".agentvault" / "context.key"))
+        migrate_database(database, load_key(repository_dir(root) / "context.key"))
     assert sql_value(root, "SELECT value FROM metadata WHERE key = 'schema_version'") == "1.1"
 
 
@@ -501,7 +501,7 @@ def test_reading_works_on_a_read_only_file_system(
     """A shared lock needs only read access; no writer can run on a read-only file system."""
     import errno
 
-    import agent_vault.locking as locking
+    import diarist.locking as locking
 
     real_open = os.open
 
@@ -514,7 +514,7 @@ def test_reading_works_on_a_read_only_file_system(
     state = fetch_state(project)
     assert state.project["root_path"] == str(project)
     with pytest.raises(RepositoryError, match="read-only"):
-        with locking.VaultLock(project / ".agentvault", exclusive=True):
+        with locking.VaultLock(repository_dir(project), exclusive=True):
             pass
 
 
@@ -525,7 +525,7 @@ def test_reading_works_on_a_read_only_file_system(
 def test_reading_works_when_the_vault_is_not_writable(project: Path) -> None:
     from tests.helpers import run_cli
 
-    storage = project / ".agentvault"
+    storage = repository_dir(project)
     files = [path for path in storage.iterdir() if path.is_file()]
     for path in files:
         path.chmod(0o400)
@@ -551,9 +551,9 @@ def test_a_read_only_vault_without_a_lock_file_is_refused_clearly(
     """
     import errno
 
-    import agent_vault.locking as locking
+    import diarist.locking as locking
 
-    (project / ".agentvault" / ".operation.lock").unlink()
+    (repository_dir(project) / ".operation.lock").unlink()
     real_open = os.open
 
     def read_only_open(path: object, flags: int, *args: object) -> int:
@@ -579,7 +579,7 @@ def test_a_1_0_0_vault_on_read_only_storage_gets_an_accurate_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """SQLite cannot open a write-ahead-log database read-only; that is not corruption."""
-    import agent_vault.db as db_module
+    import diarist.db as db_module
     from tests.helpers import copy_fixture
 
     root = copy_fixture("schema-1.0", tmp_path / "project")
@@ -623,7 +623,7 @@ def test_the_command_the_read_only_message_names_makes_the_vault_readable_there(
     """
     import re
 
-    import agent_vault.db as db_module
+    import diarist.db as db_module
     from tests.helpers import copy_fixture, run_cli
 
     root = copy_fixture("schema-1.0", tmp_path / "project")
@@ -640,7 +640,7 @@ def test_the_command_the_read_only_message_names_makes_the_vault_readable_there(
         patch.setattr(db_module.os, "access", lambda path, mode: False)
         with pytest.raises(RepositoryError) as refused:
             fetch_state(root)
-    named = re.findall(r"`agent-vault ([a-z-]+)`", str(refused.value))
+    named = re.findall(r"`diarist ([a-z-]+)`", str(refused.value))
     assert named, str(refused.value)
     for command in named:
         result = run_cli(command, str(root))
@@ -673,7 +673,7 @@ def test_a_vault_that_1_0_0_switched_to_wal_gets_its_rollback_journal_back(
     A WAL database cannot be read from read-only storage; the next command
     that takes the exclusive lock must switch it back.
     """
-    from agent_vault.lifecycle import forget, migrate, rotate_key, verify
+    from diarist.lifecycle import forget, migrate, rotate_key, verify
 
     _switch_to_wal(project)
 
@@ -704,8 +704,8 @@ def test_a_network_path_becomes_a_uri_sqlite_accepts() -> None:
     """
     from pathlib import PureWindowsPath
 
-    uri = db._uri(PureWindowsPath(r"\\nas\backups\project\.agentvault\context.db"), "rw")
-    assert uri == "file:////nas/backups/project/.agentvault/context.db?mode=rw"
+    uri = db._uri(PureWindowsPath(r"\\nas\backups\project\.diarist\context.db"), "rw")
+    assert uri == "file:////nas/backups/project/.diarist/context.db?mode=rw"
     assert db._uri(PureWindowsPath(r"C:\a b\%x#\context.db"), "ro") == (
         "file:///C:/a%20b/%25x%23/context.db?mode=ro"
     )

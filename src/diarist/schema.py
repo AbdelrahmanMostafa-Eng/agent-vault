@@ -109,7 +109,7 @@ def check_supported(version: Version) -> Version:
     if version > CURRENT_VERSION:
         raise RepositoryError(
             f"Database schema version {format_version(version)} is newer than this release; "
-            "upgrade Agent-Vault to open it"
+            "upgrade Diarist to open it"
         )
     if version not in SUPPORTED_VERSIONS:
         raise RepositoryError(f"Unsupported database schema version: {format_version(version)}")
@@ -186,7 +186,7 @@ def _canonical_objects() -> set[tuple[str, str, str]]:
 
 
 def check_shape(connection: sqlite3.Connection, version: Version) -> None:
-    """Refuse databases whose layout is not one Agent-Vault produced.
+    """Refuse databases whose layout is not one Diarist produced.
 
     This keeps a crafted database (for example inside a backup archive) from
     bringing triggers, views, unexpected tables, or tables stripped of their
@@ -197,7 +197,7 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
     indexes = {name for kind, name in objects if kind == "index"}
     others = [name for kind, name in objects if kind not in {"table", "index"}]
     if others:
-        raise RepositoryError("Agent-Vault database contains unexpected triggers or views")
+        raise RepositoryError("Diarist database contains unexpected triggers or views")
     if version == CURRENT_VERSION:
         # Schema 2.0 databases are only ever created from CURRENT_DDL (new
         # vaults and migrations alike), so every statement must match it:
@@ -210,17 +210,13 @@ def check_shape(connection: sqlite3.Connection, version: Version) -> None:
             ).fetchall()
         }
         if found != _canonical_objects() or tables != set(_CURRENT_TABLES):
-            raise RepositoryError("Agent-Vault database layout does not match schema 2.0")
-        _check_constraints(
-            connection, tables, "Agent-Vault database layout does not match schema 2.0"
-        )
+            raise RepositoryError("Diarist database layout does not match schema 2.0")
+        _check_constraints(connection, tables, "Diarist database layout does not match schema 2.0")
         return
     unexpected = tables - set(_LEGACY_REQUIRED) - _LEGACY_OPTIONAL_TABLES
     if unexpected or not set(_LEGACY_REQUIRED) <= tables or not indexes <= _LEGACY_INDEXES:
-        raise RepositoryError("Agent-Vault database layout is not a recognized 1.x layout")
+        raise RepositoryError("Diarist database layout is not a recognized 1.x layout")
     for table, columns in _LEGACY_REQUIRED.items():
         if not columns <= _columns(connection, table):
-            raise RepositoryError("Agent-Vault database layout is not a recognized 1.x layout")
-    _check_constraints(
-        connection, tables, "Agent-Vault database layout is not a recognized 1.x layout"
-    )
+            raise RepositoryError("Diarist database layout is not a recognized 1.x layout")
+    _check_constraints(connection, tables, "Diarist database layout is not a recognized 1.x layout")

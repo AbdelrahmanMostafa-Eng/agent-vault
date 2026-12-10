@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Agent-Vault Contributors" }]
+authors = [{ name = "Diarist Contributors" }]
 keywords = ["ai-agents", "memory", "context", "local-first", "sqlite", "cli"]
 classifiers = [
   "Development Status :: 5 - Production/Stable",
@@ -50,17 +50,17 @@ dev = [
 ]
 
 [project.scripts]
-diarist = "agent_vault.cli:main"
-agent-vault = "agent_vault.cli:main"
+diarist = "diarist.cli:main"
+agent-vault = "diarist.cli:deprecated_main"
 
 [tool.setuptools.dynamic]
-version = { attr = "agent_vault.__version__" }
+version = { attr = "diarist.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-agent_vault = ["py.typed"]
+diarist = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -81,8 +81,8 @@ extend-exclude = ["web"]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.coverage.run]
-source = ["agent_vault"]
-omit = ["src/agent_vault/__main__.py"]
+source = ["diarist"]
+omit = ["src/diarist/__main__.py"]
 plugins = ["coverage_conditional_plugin"]
 # Measure the CLI subprocesses the tests start, too.
 patch = ["subprocess"]

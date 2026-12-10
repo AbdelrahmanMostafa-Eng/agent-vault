@@ -1,4 +1,4 @@
-"""Multiprocess stress: many agent-vault processes on one vault at the same time."""
+"""Multiprocess stress: many diarist processes on one vault at the same time."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ import pytest
 from tests.helpers import REPO, cli_env, copy_fixture, memories_of, run_cli
 
 WORKER = REPO / "tests" / "stress_worker.py"
-SECONDS = float(os.environ.get("AGENT_VAULT_STRESS_SECONDS", "8"))
+SECONDS = float(
+    os.environ.get("DIARIST_STRESS_SECONDS", os.environ.get("AGENT_VAULT_STRESS_SECONDS", "8"))
+)
 
 
 def _start(
@@ -25,7 +27,7 @@ def _start(
     minimum: int = 0,
     until: Path | None = None,
 ) -> subprocess.Popen[bytes]:
-    extra = {"AGENT_VAULT_LOCK_TIMEOUT": "120", "STRESS_MIN_COMMANDS": str(minimum)}
+    extra = {"DIARIST_LOCK_TIMEOUT": "120", "STRESS_MIN_COMMANDS": str(minimum)}
     if until is not None:
         extra["STRESS_RUN_UNTIL"] = str(until)
     return subprocess.Popen(

@@ -1,4 +1,4 @@
-"""Allow ``python -m agent_vault`` to invoke the CLI."""
+"""Allow ``python -m diarist`` to invoke the CLI."""
 
 from .cli import main
 

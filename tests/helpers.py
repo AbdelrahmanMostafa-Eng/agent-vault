@@ -1,4 +1,4 @@
-"""Shared helpers for the Agent-Vault test suite."""
+"""Shared helpers for the Diarist test suite."""
 
 from __future__ import annotations
 
@@ -24,12 +24,12 @@ def fixture_info(case: str) -> dict[str, Any]:
 
 
 def restrict_tree(root: Path) -> None:
-    """Give copied vault files the owner-only access Agent-Vault itself creates.
+    """Give copied vault files the owner-only access Diarist itself creates.
 
     On POSIX this is mode 0700/0600; on Windows a copied file inherits the
     folder's access-control list, so the same owner-only DACL is applied.
     """
-    from agent_vault import fs
+    from diarist import fs
 
     for path in sorted(root.rglob("*")):
         if path.is_symlink():
@@ -62,7 +62,7 @@ def copy_fixture(case: str, destination: Path) -> Path:
     for child in destination.iterdir():
         if child.is_dir():
             restrict_tree(child)
-            from agent_vault import fs
+            from diarist import fs
 
             fs.harden_dir(child)
     return destination
@@ -76,10 +76,13 @@ def fixture_archive(case: str, destination: Path) -> Path:
 
 def cli_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
-    # AGENT_VAULT_TEST_SRC lets the suite run its CLI tests against another
+    # DIARIST_TEST_SRC lets the suite run its CLI tests against another
     # source tree (used to show that regression tests fail on 1.0.0).
-    env["PYTHONPATH"] = os.environ.get("AGENT_VAULT_TEST_SRC", str(REPO / "src"))
-    env.setdefault("AGENT_VAULT_LOCK_TIMEOUT", "20")
+    env["PYTHONPATH"] = env.get(
+        "DIARIST_TEST_SRC", env.get("AGENT_VAULT_TEST_SRC", str(REPO / "src"))
+    )
+    env.setdefault("DIARIST_LOCK_TIMEOUT", env.get("AGENT_VAULT_LOCK_TIMEOUT", "20"))
+    env.pop("DIARIST_DEBUG", None)
     env.pop("AGENT_VAULT_DEBUG", None)
     if extra:
         env.update(extra)
@@ -92,9 +95,9 @@ def run_cli(
     timeout: float = 120,
     input_bytes: bytes | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``python -m agent_vault`` in a subprocess against the working tree."""
+    """Run ``python -m diarist`` in a subprocess against the working tree."""
     result = subprocess.run(
-        [sys.executable, "-m", "agent_vault", *args],
+        [sys.executable, "-m", "diarist", *args],
         env=cli_env(env),
         capture_output=True,
         timeout=timeout,
@@ -129,10 +132,10 @@ def tree_digest(root: Path, *, only: tuple[str, ...] | None = None) -> dict[str,
 
 @contextlib.contextmanager
 def hold_vault_lock(storage: Path, *, exclusive: bool = True) -> Iterator[None]:
-    """Hold the vault operation lock from this process, as another agent-vault would."""
+    """Hold the vault operation lock from this process, as another diarist would."""
     lock_path = storage / ".operation.lock"
     if IS_WINDOWS:
-        from agent_vault.locking import VaultLock
+        from diarist.locking import VaultLock
 
         with VaultLock(storage, exclusive=exclusive, timeout=5):
             yield

@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * Build the Agent-Vault website into web/dist.
+ * Build the Diarist website into web/dist.
  *
  * Every page is static HTML with one external stylesheet and no scripts.
  * Content comes from web/content, which scripts/sync-content.mjs copies from
@@ -19,7 +19,7 @@ import { renderPaths } from "./diagram.mjs";
 const WEB = dirname(dirname(fileURLToPath(import.meta.url)));
 const CONTENT = join(WEB, "content");
 const DIST = join(WEB, "dist");
-const REPO_URL = "https://github.com/AbdelrahmanMostafa-Eng/agent-vault";
+const REPO_URL = "https://github.com/AbdelrahmanMostafa-Eng/diarist";
 const BLOB = `${REPO_URL}/blob/main`;
 
 const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
@@ -75,7 +75,7 @@ const DOCS = [
     file: "quickstart.md",
     route: "/docs/quickstart",
     label: "Quick start",
-    about: "Install Agent-Vault, create a vault, record and fetch memories, then check the vault and back it up.",
+    about: "Install Diarist, create a vault, record and fetch memories, then check the vault and back it up.",
   },
   {
     file: "cli-reference.md",
@@ -164,7 +164,7 @@ function markdown() {
  * @param {string} source
  */
 function renderDocument(source) {
-  const match = source.match(/^# (.+)\n/);
+  const match = source.match(/^# (.+)\r?\n/);
   const title = match ? match[1].trim() : "";
   const body = match ? source.slice(match[0].length) : source;
   const html = labelTables(/** @type {string} */ (markdown().parse(body)));
@@ -201,7 +201,7 @@ const NAV = [
  */
 function layout(page) {
   const canonical = page.route === "/" ? `${SITE}/` : `${SITE}${page.route}`;
-  const fullTitle = page.route === "/" ? `Agent-Vault: ${page.title}` : `${page.title} · Agent-Vault`;
+  const fullTitle = page.route === "/" ? `Diarist: ${page.title}` : `${page.title} · Diarist`;
   const nav = NAV.map((item) => {
     const current = item.match && (page.route === item.match || page.route.startsWith(`${item.match}/`));
     return `<li><a href="${item.route}"${current ? ' aria-current="page"' : ""}>${item.label}</a></li>`;
@@ -218,13 +218,13 @@ ${page.route === "/404" ? '<meta name="robots" content="noindex">' : `<link rel=
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0e0e0e" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="Agent-Vault">
+<meta property="og:site_name" content="Diarist">
 <meta property="og:title" content="${escapeHtml(fullTitle)}">
 <meta property="og:description" content="${escapeHtml(page.description)}">
 ${page.route === "/404" ? "" : `<meta property="og:url" content="${canonical}">\n`}<meta property="og:image" content="${SITE}/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Agent-Vault: one memory as stored on disk and as returned by fetch.">
+<meta property="og:image:alt" content="Diarist: one memory as stored on disk and as returned by fetch.">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png">
@@ -237,7 +237,7 @@ ${page.route === "/404" ? "" : `<meta property="og:url" content="${canonical}">\
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
 <div class="wrap">
-<a class="wordmark" href="/">Agent-Vault <span>${VERSION_LABEL}</span></a>
+<a class="wordmark" href="/">Diarist <span>${VERSION_LABEL}</span></a>
 <nav class="site-nav" aria-label="Site"><ul>${nav}</ul></nav>
 </div>
 </header>
@@ -246,7 +246,7 @@ ${keepCodeWords(page.body)}
 </main>
 <footer class="site-footer">
 <div class="wrap">
-<p class="colophon">Agent-Vault ${VERSION_LABEL} · MIT license</p>
+<p class="colophon">Diarist ${VERSION_LABEL} · MIT license</p>
 <p class="facts">Built from commit <a href="${REPO_URL}/commit/${COMMIT}">${COMMIT}</a> of the <a href="${REPO_URL}">repository</a>. This site loads no scripts and sets no cookies. Type: Archivo and IBM Plex Mono, both under the SIL Open Font License.</p>
 </div>
 </footer>
@@ -421,7 +421,7 @@ function recordPeek() {
 <p class="peek-title" id="peek-title">One memory, captured from the CLI</p>
 <p class="peek-label">In <code>context.db</code></p>
 <pre class="peek-code">${lines(id.offset, 3)}\n<span class="off">     …</span>\n${lines(token.offset, 2)}</pre>
-<p class="peek-label">Three of the lines <code>agent-vault fetch</code> printed</p>
+<p class="peek-label">Three of the lines <code>diarist fetch</code> printed</p>
 <pre class="peek-code peek-json">${json}</pre>
 <p class="legend-key"><span class="sample" aria-hidden="true">7b</span>Readable without the key</p>
 <p class="peek-more"><a href="#record-title">The whole record, field by field</a></p>
@@ -441,11 +441,11 @@ function recordFigure() {
   return `<figure class="record-figure" aria-labelledby="record-title">
 <div class="record">
 <section class="record-panel" aria-label="Bytes in context.db">
-<div class="record-head"><b>In <code>.agentvault/context.db</code></b><span class="muted">offset ${record.record_offset.toLocaleString("en-US")} of ${record.database_bytes.toLocaleString("en-US")} bytes</span></div>
+<div class="record-head"><b>In <code>.diarist/context.db</code></b><span class="muted">offset ${record.record_offset.toLocaleString("en-US")} of ${record.database_bytes.toLocaleString("en-US")} bytes</span></div>
 <pre class="hex hex-wide">${hexDump(16)}</pre>
 <pre class="hex hex-narrow">${hexDump(8)}</pre>
 </section>
-<section class="record-panel" aria-label="Output of agent-vault fetch">
+<section class="record-panel" aria-label="Output of diarist fetch">
 <div class="record-head"><b><code>${escapeHtml(record.command)}</code></b><span class="muted">${escapeHtml(record.captured_with)}</span></div>
 <pre class="json">${annotatedJson()}</pre>
 </section>
@@ -514,25 +514,25 @@ const STYLESHEET_SOURCE = readFileSync(join(WEB, "src", "styles.css"), "utf8") +
 const STYLESHEET = `/styles.${createHash("sha256").update(STYLESHEET_SOURCE).digest("hex").slice(0, 10)}.css`;
 
 function homePage() {
-  const protects = sectionTableRows("What Agent-Vault protects");
-  const doesNot = sectionTableRows("What Agent-Vault does not protect");
+  const protects = sectionTableRows("What Diarist protects");
+  const doesNot = sectionTableRows("What Diarist does not protect");
   const body = `
 <section class="section masthead" aria-labelledby="intro">
 <div class="margin"><p class="title">Encrypted, local memory for AI agents</p><p>Version ${VERSION}${RELEASED ? "" : ", not yet released"}. Python 3.10 or newer on Linux, macOS and Windows. MIT license.</p></div>
 <div class="body">
 <div class="intro">
 <div class="intro-text">
-<h1 id="intro">Agent-Vault keeps an agent's project memory in an encrypted database inside the project.</h1>
-<p class="lede">Agents record decisions, facts, constraints and to-dos with <code class="nw">agent-vault record</code> and read the project's state back as one JSON document with <code class="nw">agent-vault fetch</code>. It is a command-line program that runs on your machine; there is no server or account, and it makes no network connections.</p>
+<h1 id="intro">Your project's memory, written down and sealed.</h1>
+<p class="lede">Agents record decisions, facts, constraints and to-dos with <code class="nw">diarist record</code> and read the project's state back as one JSON document with <code class="nw">diarist fetch</code>. It is a command-line program that runs on your machine; there is no server or account, and it makes no network connections.</p>
 </div>
 ${recordPeek()}
 </div>
-<p class="install-label">Install from the repository (it is not published on PyPI)</p>
-${codeBlock(`pipx install "git+${REPO_URL}.git"`)}
+<p class="install-label">Install from a local checkout before the 2.0 release</p>
+${codeBlock(`python -m pip install .`)}
 <ul class="facts">
-<li><b>Stored</b><span>One SQLite file in <code class="nw">.agentvault/</code>, which also tells Git to ignore it. Every command takes a lock, so several agents can share a vault.</span></li>
+<li><b>Stored</b><span>One SQLite file in <code class="nw">.diarist/</code>, which also tells Git to ignore it. Every command takes a lock, so several agents can share a vault.</span></li>
 <li><b>Encrypted</b><span>Each memory is encrypted and authenticated with Fernet (AES-128-CBC, HMAC-SHA-256) under a key derived from a random 256-bit master key.</span></li>
-<li><b>Limited</b><span>The key is stored next to the database. Anything that can read <code class="nw">.agentvault/</code> can read the memories. <a href="/security">Read the security model</a>.</span></li>
+<li><b>Limited</b><span>The key is stored next to the database. Anything that can read <code class="nw">.diarist/</code> can read the memories. <a href="/security">Read the security model</a>.</span></li>
 </ul>
 </div>
 </section>
@@ -561,12 +561,12 @@ ${codeBlock(`pipx install "git+${REPO_URL}.git"`)}
 <section class="section" aria-labelledby="start-title">
 <div class="margin"><h2 id="start-title">Start</h2><p>Run in the project's root directory.</p></div>
 <div class="body">
-${codeBlock(`agent-vault init . --name "Checkout Service"
-agent-vault record "Use SQLite for the local memory store" --kind decision --tag storage
-printf '%s' 'Private note' | agent-vault record --stdin --sensitivity private
-agent-vault fetch . --pretty
-agent-vault verify .
-agent-vault backup ~/agent-vault-backups/checkout.zip --path .`)}
+${codeBlock(`diarist init . --name "Checkout Service"
+diarist record "Use SQLite for the local memory store" --kind decision --tag storage
+printf '%s' 'Private note' | diarist record --stdin --sensitivity private
+diarist fetch . --pretty
+diarist verify .
+diarist backup ~/diarist-backups/checkout.zip --path .`)}
 <p>Next: the <a href="/docs/quickstart">quick start</a>, the <a href="/docs/cli">CLI reference</a> and the <a href="/docs/schema">JSON schema</a>. Upgrading from 1.0.0: see the <a href="/changelog">changelog</a>.</p>
 </div>
 </section>
@@ -575,7 +575,7 @@ agent-vault backup ~/agent-vault-backups/checkout.zip --path .`)}
     route: "/",
     title: "encrypted local memory for AI agents",
     description:
-      "Agent-Vault keeps an AI agent's project memory in an encrypted SQLite database inside the project. Local CLI, no server. What it protects and what it does not.",
+      "Diarist keeps an AI agent's project memory in an encrypted SQLite database inside the project. Local CLI, no server. What it protects and what it does not.",
     body,
     bodyClass: "home",
   });
@@ -637,7 +637,7 @@ ${pageList()}
   return layout({
     route: "/docs",
     title: "Documentation",
-    description: "Agent-Vault documentation: quick start, CLI reference, JSON schema, backup and restore, recovery and troubleshooting.",
+    description: "Diarist documentation: quick start, CLI reference, JSON schema, backup and restore, recovery and troubleshooting.",
     body,
   });
 }
@@ -652,9 +652,9 @@ function securityPage() {
       `$1<div class="table-scroll ${cls}"`,
     );
   const html = mark(
-    "what-agent-vault-does-not-protect",
+    "what-diarist-does-not-protect",
     "not-protected",
-    mark("what-agent-vault-protects", "protected", rendered.html),
+    mark("what-diarist-protects", "protected", rendered.html),
   );
   const body = `
 <div class="section">
@@ -665,7 +665,7 @@ ${html}
 <p class="source muted">Source: <a href="${BLOB}/docs/security-model.md">docs/security-model.md</a></p>
 </article>
 </div>`;
-  return layout({ route: "/security", title, description: `Agent-Vault security model: ${SECURITY_ABOUT.charAt(0).toLowerCase()}${SECURITY_ABOUT.slice(1)}`, body });
+  return layout({ route: "/security", title, description: `Diarist security model: ${SECURITY_ABOUT.charAt(0).toLowerCase()}${SECURITY_ABOUT.slice(1)}`, body });
 }
 
 function changelogPage() {
@@ -704,7 +704,7 @@ ${releases}`;
   return layout({
     route: "/changelog",
     title,
-    description: "Agent-Vault release history, with upgrade notes for each version.",
+    description: "Diarist release history, with upgrade notes for each version.",
     body,
   });
 }
@@ -722,7 +722,7 @@ ${pageList()}
   return layout({
     route: "/404",
     title: "Page not found",
-    description: "There is no Agent-Vault page at this address.",
+    description: "There is no Diarist page at this address.",
     body,
   });
 }

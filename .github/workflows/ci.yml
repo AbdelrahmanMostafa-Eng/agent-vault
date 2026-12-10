@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, rename/diarist]
   pull_request:
     branches: [main]
 
@@ -31,7 +31,9 @@ jobs:
           cache: pip
 
       - name: Install development dependencies
-        run: python -m pip install -e '.[dev]'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]'
 
       - name: Check formatting
         run: ruff format --check src tests scripts web/scripts
@@ -58,7 +60,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     env:
-      AGENT_VAULT_STRESS_SECONDS: "6"
+      DIARIST_STRESS_SECONDS: "6"
       PYTHONUTF8: "0"
     steps:
       - name: Check out repository
@@ -76,7 +78,7 @@ jobs:
         run: python -m pip install -e '.[dev]'
 
       - name: Run tests with coverage
-        run: python -m pytest -m "not slow" --cov=agent_vault --cov-report=term-missing
+        run: python -m pytest -m "not slow" --cov=diarist --cov-report=term-missing
 
   large-archive:
     name: Large archive round trip (>100 MiB)
@@ -125,14 +127,37 @@ jobs:
           python -m pip install build
           python -m build --outdir dist
 
-      - name: Install the wheel into a fresh virtual environment and smoke test it
-        shell: bash
+      - name: Install each artifact into a fresh environment and run every CLI command
+        shell: python
         run: |
-          python -m venv "$RUNNER_TEMP/clean"
-          if [ -x "$RUNNER_TEMP/clean/bin/python" ]; then PY="$RUNNER_TEMP/clean/bin/python"; else PY="$RUNNER_TEMP/clean/Scripts/python.exe"; fi
-          "$PY" -m pip install dist/*.whl
-          cd "$RUNNER_TEMP"
-          "$PY" -I "$GITHUB_WORKSPACE/scripts/smoke_test.py"
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import tempfile
+
+          smoke = Path("scripts/smoke_test.py").resolve()
+          for pattern in ("*.whl", "*.tar.gz"):
+              artifact, = Path("dist").resolve().glob(pattern)
+              with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as directory:
+                  env = Path(directory) / "clean"
+                  subprocess.run([sys.executable, "-m", "venv", env], check=True)
+                  python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                  subprocess.run([python, "-m", "pip", "install", artifact], check=True)
+                  subprocess.run([python, "-I", smoke], check=True, cwd=directory)
+                  if pattern == "*.whl":
+                      # Last pre-rename main, including the published 1.1 CLI.
+                      old = Path(directory) / "old"
+                      subprocess.run([sys.executable, "-m", "venv", old], check=True)
+                      old_python = old / python.relative_to(env)
+                      baseline = "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git@7976b86dee3329fc165285089794493e4a6ee5aa"
+                      subprocess.run([old_python, "-m", "pip", "install", baseline], check=True)
+                      suffix = ".exe" if os.name == "nt" else ""
+                      subprocess.run([
+                          python, "-I", smoke.with_name("check_upgrade.py"),
+                          old_python.with_name("agent-vault" + suffix),
+                          python.with_name("diarist" + suffix),
+                      ], check=True, cwd=directory)
 
       - name: Check the source distribution contents
         shell: bash
@@ -141,10 +166,60 @@ jobs:
           import glob, tarfile
           (sdist,) = glob.glob("dist/*.tar.gz")
           names = tarfile.open(sdist).getnames()
-          assert any(name.endswith("src/agent_vault/py.typed") for name in names), names
+          assert any(name.endswith("src/diarist/py.typed") for name in names), names
           assert not any("/web/" in name or name.endswith(".key") for name in names), [n for n in names if "/web/" in n or n.endswith(".key")]
           print(f"{sdist}: {len(names)} entries")
           PY
+
+  npm-launcher:
+    name: Packed npm launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+      - run: python -m pip install pipx
+      - run: python -m pip wheel . --wheel-dir wheels
+      - name: Run packed launcher against the local Python wheel
+        shell: pwsh
+        run: |
+          $env:PIP_FIND_LINKS = (Resolve-Path wheels).Path
+          $env:UV_FIND_LINKS = $env:PIP_FIND_LINKS
+          $env:PIPX_HOME = Join-Path $env:RUNNER_TEMP "launcher-pipx"
+          # Use Ubuntu's system-managed interpreter for the installed application.
+          if ($IsLinux) { $env:PIPX_DEFAULT_PYTHON = "/usr/bin/python3" }
+          if ($IsMacOS) {
+            brew list --versions python@3.13
+            if ($LASTEXITCODE) { brew install python@3.13 }
+            $env:PIPX_DEFAULT_PYTHON = Join-Path (brew --prefix python@3.13) "bin/python3.13"
+          }
+          $version = (Get-Content npm/package.json -Raw | ConvertFrom-Json).version
+          npm pack ./npm --pack-destination $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location $env:RUNNER_TEMP
+          npm install --offline --no-audit --no-fund --prefix launcher "./diarist-$version.tgz"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $cli = if ($IsWindows) { "./launcher/node_modules/.bin/diarist.cmd" } else { "./launcher/node_modules/.bin/diarist" }
+          $actual = & $cli --version
+          if ($LASTEXITCODE -or $actual -ne "diarist $version") { throw "Unexpected launcher version: $actual" }
+          New-Item -Type Directory launcher-project
+          & $cli init launcher-project
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cli record "Packed launcher check" --path launcher-project
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $result = & $cli fetch launcher-project
+          if ($LASTEXITCODE -or ($result | ConvertFrom-Json).memories[0].content -ne "Packed launcher check") { throw "Launcher round trip failed" }
 
   website:
     name: Website (build, lint, links, accessibility, Lighthouse)
@@ -171,7 +246,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Install Agent-Vault and site dependencies
+      - name: Install Diarist and site dependencies
         run: |
           python -m pip install -e '..[dev]'
           npm ci

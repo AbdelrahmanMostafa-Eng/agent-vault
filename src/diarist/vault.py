@@ -2,7 +2,7 @@
 
 On-disk states
 --------------
-A vault is ``<root>/.agentvault/`` containing ``context.db`` (SQLite, schema
+A vault is ``<root>/.diarist/`` containing ``context.db`` (SQLite, schema
 2.0), ``context.key`` (the master secret), ``.operation.lock`` and a
 ``.gitignore`` that makes Git ignore the whole directory. The directory itself
 is created once, by an atomic rename, and is never replaced afterwards.
@@ -53,7 +53,7 @@ from .crypto import (
     normalize_token_value,
 )
 from .errors import (
-    AgentVaultError,
+    DiaristError,
     EncryptionError,
     RecoveryRequiredError,
     RepositoryError,
@@ -74,13 +74,14 @@ from .validation import (
 )
 
 PUBLIC_SCHEMA_VERSION = "1.0"
-STORAGE_DIRNAME = ".agentvault"
+STORAGE_DIRNAME = ".diarist"
+OLD_STORAGE_DIRNAME = ".agentvault"
 DATABASE_FILENAME = "context.db"
 KEY_FILENAME = "context.key"
 PENDING_KEY_FILENAME = "context.key.pending"
 BACKUPS_DIRNAME = "backups"
 STAGING_PREFIX = ".staging-"
-ROOT_TEMP_PREFIX = ".agentvault.tmp-"
+ROOT_TEMP_PREFIX = ".diarist.tmp-"
 LEGACY_ROTATION_PREFIX = ".rotation-"
 LEGACY_PREVIOUS_PREFIX = ".agentvault.previous-"
 LEGACY_RESTORE_PREFIX = ".agentvault.restore-"
@@ -106,10 +107,11 @@ class VaultPaths:
     """Well-known paths of one vault."""
 
     root: Path
+    dirname: str = STORAGE_DIRNAME
 
     @property
     def storage(self) -> Path:
-        return self.root / STORAGE_DIRNAME
+        return self.root / self.dirname
 
     @property
     def db(self) -> Path:
@@ -132,8 +134,23 @@ class VaultPaths:
         return self.storage / LOCK_FILENAME
 
 
+def select_paths(root: Path) -> VaultPaths:
+    """Pin the vault name before opening files or creating a directory."""
+    if os.path.lexists(root / OLD_STORAGE_DIRNAME):
+        if not os.path.lexists(root / STORAGE_DIRNAME):
+            return VaultPaths(root, OLD_STORAGE_DIRNAME)
+        # A concurrent atomic rename can appear in both successive observations.
+        if os.path.lexists(root / OLD_STORAGE_DIRNAME):
+            raise RepositoryError(
+                "Both .agentvault and .diarist exist. Keep both. Move each complete "
+                "folder to a separate project directory, then run 'diarist verify' "
+                "in each project before choosing which vault to use."
+            )
+    return VaultPaths(root)
+
+
 def vault_paths(root: Path, *, must_exist: bool = True) -> VaultPaths:
-    return VaultPaths(normalize_root(root, must_exist=must_exist))
+    return select_paths(normalize_root(root, must_exist=must_exist))
 
 
 def legacy_rotation_dirs(paths: VaultPaths) -> list[Path]:
@@ -200,7 +217,7 @@ def root_temp_dirs(root: Path) -> list[Path]:
 
 
 def automatic_backups(paths: VaultPaths) -> list[Path]:
-    """Everything Agent-Vault saved in ``backups/``: archives and copied directories.
+    """Everything Diarist saved in ``backups/``: archives and copied directories.
 
     Each holds a key and a database (a directory when the replaced vault could
     not be verified, or for moved 1.0.0 leftovers). Hidden temporary files of
@@ -261,7 +278,7 @@ def decode_row(row: sqlite3.Row, *, master: bytes, keys: KeyMaterial | None) -> 
     if memory.id != row_id:
         raise RepositoryError(
             f"Memory {display_id(row_id)} does not match the identifier sealed in its encrypted "
-            "payload; the row was changed outside Agent-Vault"
+            "payload; the row was changed outside Diarist"
         )
     return memory
 
@@ -272,13 +289,13 @@ def read_project(connection: sqlite3.Connection) -> dict[str, str]:
             "SELECT project_id, name, root_path, created_at FROM project WHERE id = 1"
         ).fetchone()
     except sqlite3.DatabaseError as exc:
-        raise RepositoryError("Project metadata is missing from the Agent-Vault database") from exc
+        raise RepositoryError("Project metadata is missing from the Diarist database") from exc
     return validate_project_row(row)
 
 
 def validate_project_row(row: object) -> dict[str, str]:
     if row is None:
-        raise RepositoryError("Project metadata is missing from the Agent-Vault database")
+        raise RepositoryError("Project metadata is missing from the Diarist database")
     try:
         project = {
             "project_id": row["project_id"],  # type: ignore[index]
@@ -303,7 +320,7 @@ def validate_project_row(row: object) -> dict[str, str]:
 def stored_key_id(connection: sqlite3.Connection) -> str:
     row = connection.execute("SELECT value FROM metadata WHERE key = 'key_id'").fetchone()
     if row is None or not isinstance(row[0], str) or not _KEY_ID.fullmatch(row[0]):
-        raise RepositoryError("Agent-Vault database does not record a valid key fingerprint")
+        raise RepositoryError("Diarist database does not record a valid key fingerprint")
     return str(row[0])
 
 
@@ -318,7 +335,7 @@ def resolve_key(paths: VaultPaths, wanted: str) -> tuple[bytes, Path]:
         if key_fingerprint(master) == wanted:
             return master, candidate
     if not present:
-        raise RepositoryError("Agent-Vault repository is incomplete; restore or reinitialize it")
+        raise RepositoryError("Diarist repository is incomplete; restore or reinitialize it")
     raise RepositoryError(
         "The encryption key does not belong to this database (fingerprint mismatch). "
         "Restore the matching key or a verified backup; no files were changed."
@@ -328,33 +345,31 @@ def resolve_key(paths: VaultPaths, wanted: str) -> tuple[bytes, Path]:
 def _check_storage(paths: VaultPaths) -> None:
     storage = paths.storage
     if fs.is_link(storage) or (storage.exists() and not storage.is_dir()):
-        raise RepositoryError("Agent-Vault storage path is not a safe directory")
+        raise RepositoryError("Diarist storage path is not a safe directory")
     if storage.exists():
         return
     leftovers = legacy_restore_leftovers(paths.root)
     if leftovers:
         try:
             ignore_legacy_restore_leftovers(paths.root)  # they hold a key
-        except (AgentVaultError, OSError):
+        except (DiaristError, OSError):
             pass  # best effort; the repair below makes them ignored too
         names = ", ".join(path.name for path in leftovers)
-        repair = shell_command("agent-vault", "verify", "--repair", str(paths.root))
+        repair = shell_command("diarist", "verify", "--repair", str(paths.root))
         raise RecoveryRequiredError(
-            f"Agent-Vault found an interrupted restore from Agent-Vault 1.0.0 ({names}); the "
+            f"Diarist found an interrupted restore from Agent-Vault 1.0.0 ({names}); the "
             f"vault data is kept there. Run {repair} to put the last complete vault back."
         )
-    raise RepositoryError(
-        f"Agent-Vault is not initialized at {paths.root}. Run 'agent-vault init' first."
-    )
+    raise RepositoryError(f"Diarist is not initialized at {paths.root}. Run 'diarist init' first.")
 
 
 @contextmanager
 def _session(paths: VaultPaths, *, exclusive: bool) -> Iterator[Session]:
     if fs.is_link(paths.db):
-        raise RepositoryError("Agent-Vault database must not be a symlink")
+        raise RepositoryError("Diarist database must not be a symlink")
     has_key = os.path.lexists(paths.key) or os.path.lexists(paths.pending_key)
     if not paths.db.is_file() or not has_key:
-        raise RepositoryError("Agent-Vault repository is incomplete; restore or reinitialize it")
+        raise RepositoryError("Diarist repository is incomplete; restore or reinitialize it")
     with db.connect(paths.db, read_only=not exclusive) as connection:
         version = schema.check_supported(schema.read_version(connection))
         schema.check_shape(connection, version)
@@ -462,7 +477,7 @@ def _protect_best_effort(paths: VaultPaths) -> None:
     try:
         fs.ensure_self_ignoring(paths.storage)
         ignore_legacy_restore_leftovers(paths.root)
-    except (AgentVaultError, OSError):
+    except (DiaristError, OSError):
         pass  # A read-only file system must not stop a read; status reports it.
 
 
@@ -754,7 +769,7 @@ def make_locked_dir(path: Path, *, lock_required: bool = True) -> Path:
         lock.acquire()
     except VaultBusyError:
         raise
-    except AgentVaultError:
+    except DiaristError:
         if lock_required:
             raise
         return path
@@ -813,7 +828,7 @@ def remove_if_abandoned(directory: Path) -> bool:
         lock = VaultLock(directory, exclusive=True, timeout=0, create=False)
         try:
             lock.acquire()
-        except AgentVaultError:
+        except DiaristError:
             return False
         try:
             abandoned = stale_dir(directory)
@@ -832,10 +847,14 @@ def install_root_temp_dir(temporary: Path, paths: VaultPaths) -> None:
     # Windows cannot rename a directory while a file in it is open.
     _stop_building(temporary)
     try:
+        if paths.dirname != STORAGE_DIRNAME or select_paths(paths.root) != paths:
+            raise RepositoryError(
+                "The vault name changed during installation. Check 'diarist status'."
+            )
         _rename_directory(temporary, paths.storage)
     except OSError as exc:
         if paths.storage.exists():
-            raise RepositoryError(f"Agent-Vault is already initialized at {paths.storage}") from exc
+            raise RepositoryError(f"Diarist is already initialized at {paths.storage}") from exc
         raise
     fs.fsync_dir(paths.root)
     fs.durable_step("install.renamed")
@@ -864,12 +883,12 @@ def refuse_legacy_leftovers(root: Path) -> None:
     if leftovers:
         try:
             ignore_legacy_restore_leftovers(root)  # they hold a key
-        except (AgentVaultError, OSError):
+        except (DiaristError, OSError):
             pass
         names = ", ".join(path.name for path in leftovers)
-        repair = shell_command("agent-vault", "verify", "--repair", str(root))
+        repair = shell_command("diarist", "verify", "--repair", str(root))
         raise RecoveryRequiredError(
-            f"Agent-Vault found an interrupted restore from Agent-Vault 1.0.0 ({names}). "
+            f"Diarist found an interrupted restore from Agent-Vault 1.0.0 ({names}). "
             f"Refusing to create a new vault over it. Run {repair} to put the last complete "
             "vault back."
         )
@@ -879,9 +898,9 @@ def initialize(root: Path, name: str | None = None) -> dict[str, str]:
     """Create a new vault atomically, refusing partial or duplicate state."""
     paths = vault_paths(root)
     name = validate_project_name(name)
-    fs.reject_link(paths.storage, "Agent-Vault storage directory")
+    fs.reject_link(paths.storage, "Diarist storage directory")
     if paths.storage.exists():
-        raise RepositoryError(f"Agent-Vault is already initialized at {paths.storage}")
+        raise RepositoryError(f"Diarist is already initialized at {paths.storage}")
     refuse_legacy_leftovers(paths.root)
     project = new_project(paths.root, name)
     temporary: Path | None = None
@@ -893,7 +912,7 @@ def initialize(root: Path, name: str | None = None) -> dict[str, str]:
         install_root_temp_dir(temporary, paths)
         temporary = None
     except (OSError, sqlite3.Error) as exc:
-        raise RepositoryError("Unable to initialize Agent-Vault repository") from exc
+        raise RepositoryError("Unable to initialize Diarist repository") from exc
     finally:
         if temporary is not None:
             try:
@@ -965,7 +984,7 @@ def query_memories(
         ):
             raise RepositoryError(
                 "The search index does not match the encrypted memories; run "
-                "'agent-vault verify --repair'"
+                "'diarist verify --repair'"
             )
         result.append(memory)
     return result

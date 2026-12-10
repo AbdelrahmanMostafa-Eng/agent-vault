@@ -1,9 +1,9 @@
-# Agent-Vault architecture
+# Diarist architecture
 
-Agent-Vault is a command-line program and a small Python package. It has no
+Diarist is a command-line program and a small Python package. It has no
 daemon, service, account or network access. Each command opens the vault,
 does one thing under a lock, and exits. This document describes how, for
-version 1.1.0.
+version 2.0.0.
 
 ## Modules
 
@@ -11,7 +11,7 @@ version 1.1.0.
 | --- | --- |
 | `cli` | Argument parsing, command dispatch, exit codes, and turning every failure into one safe error line. |
 | `output` | UTF-8 JSON on standard output and escaped messages on standard error. |
-| `errors` | The typed error hierarchy (`AgentVaultError` and subclasses) and safe descriptions of OS errors. |
+| `errors` | The typed error hierarchy (`DiaristError` and subclasses) and safe descriptions of OS errors. |
 | `validation` | Input and stored-value validation, timestamps, path rules. |
 | `models` | `Memory` and `ProjectState` and their JSON form. |
 | `crypto` | Key files, HKDF subkeys, Fernet payload encryption, search tokens. |
@@ -19,7 +19,7 @@ version 1.1.0.
 | `_winsec` | Windows access-control lists (owner-only DACLs) through `ctypes`. |
 | `locking` | The vault lock (`flock` on POSIX, `LockFileEx` on Windows). |
 | `db` | Every SQLite connection: configuration, transactions, error translation, always closed. |
-| `schema` | Internal schema versions, layout, and checks that a database has a layout Agent-Vault created. |
+| `schema` | Internal schema versions, layout, and checks that a database has a layout Diarist created. |
 | `vault` | The state machine: paths, sessions, key resolution, recovery, migration, initialization, queries. |
 | `legacy` | Recovery from what interrupted Agent-Vault 1.0.0 commands left behind. |
 | `archive` | The backup archive format and the size contract shared by backup and restore. |
@@ -30,7 +30,7 @@ version 1.1.0.
 ## On disk
 
 ```text
-<project>/.agentvault/
+<project>/.diarist/
 ├── .gitignore           "*": Git ignores the whole directory
 ├── .operation.lock      the vault lock (contents unused)
 ├── context.db           SQLite, internal schema 2.0, rollback journal
@@ -40,7 +40,7 @@ version 1.1.0.
 ```
 
 Directories are owner-only (POSIX `0700`, files `0600`; on Windows a protected
-DACL granting full control to `OWNER RIGHTS` only). Files Agent-Vault writes
+DACL granting full control to `OWNER RIGHTS` only). Files Diarist writes
 itself (keys, archives, extracted members) are created exclusively and
 owner-only from the start (POSIX: `O_EXCL` with mode `0600`; Windows:
 `CreateFileW`/`CreateDirectoryW` with the protected DACL, not shared). Files
@@ -81,7 +81,7 @@ directly in schema 2.0.
 ## The lock protocol
 
 Every command opens the vault through `vault.open_vault`, which takes
-`.agentvault/.operation.lock`:
+`.diarist/.operation.lock`:
 
 - readers (`fetch`, `status`, `verify`, `backup`) take a shared lock and open
   the database `query_only` (SQLite may still roll back a hot journal or
@@ -89,7 +89,7 @@ Every command opens the vault through `vault.open_vault`, which takes
   does not change);
 - writers (`record`, `forget`, `migrate`, `rotate-key`, `restore --force`,
   `verify --repair`) take the exclusive lock;
-- waiting is bounded by `AGENT_VAULT_LOCK_TIMEOUT` (default 30 s), polling with
+- waiting is bounded by `DIARIST_LOCK_TIMEOUT` (default 30 s), polling with
   non-blocking attempts;
 - after acquiring, the holder checks that the locked file is still the file at
   the lock path (device and inode), and retries if it was replaced;
@@ -101,6 +101,22 @@ Every command opens the vault through `vault.open_vault`, which takes
 On POSIX the lock is `flock` on the same file 1.0.0 used, so a 1.0.0 writer and
 a 1.1 process exclude each other. The vault directory is created once by an
 atomic rename and never replaced, so the lock file is stable.
+
+### Renaming the vault directory
+
+A command selects the live directory once per operation. If both names exist,
+it stops before opening the key, database or lock. `migrate-name` takes the
+exclusive operation lock, verifies every row and index with a read-only
+session, and closes SQLite before renaming the whole directory. The system
+call refuses an existing destination. The command flushes the parent and
+verifies the vault again under the same lock. Either visible name describes a
+complete vault after interruption. Repeating the command verifies the result.
+
+On Windows the command opens the same lock via a hard link in a private,
+Git-ignored temporary directory outside the vault. This lets Windows move the
+directory while the lock remains held. Filesystems without the required
+hard-link or exclusive-rename support report an error and retain the source.
+Stop 1.0.0 readers before renaming because that release did not lock reads.
 
 ## Changing state
 
@@ -133,8 +149,8 @@ command fails. Temporary files and staging directories that no state refers to
 are deleted by the next writer.
 
 **New vaults.** `init` and `restore` into a new directory build a complete vault
-in `.agentvault.tmp-<random>` (Git-ignored from its first file) and rename it to
-`.agentvault` in one step.
+in `.diarist.tmp-<random>` (Git-ignored from its first file) and rename it to
+`.diarist` in one step.
 
 **Migration from 1.x.** Writers migrate under the exclusive lock: every 1.x
 payload is decrypted and checked first; a verified backup is written to
@@ -172,10 +188,10 @@ the key switch above, after saving the replaced vault in `backups/`).
 
 ## Errors and output
 
-All expected failures are `AgentVaultError` subclasses whose messages are safe
+All expected failures are `DiaristError` subclasses whose messages are safe
 to print. SQLite errors are translated in `db`, OS errors in `fs`/`errors`. The
 CLI prints one line per failure and exits 1 (2 for usage, 130 for Ctrl+C); an
-unexpected exception prints only its type unless `AGENT_VAULT_DEBUG` is set.
+unexpected exception prints only its type unless `DIARIST_DEBUG` is set.
 JSON output is written as UTF-8 bytes with terminal-active characters escaped.
 
 ## Tests

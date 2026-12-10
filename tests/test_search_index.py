@@ -6,6 +6,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from diarist.storage import repository_dir
 from tests.helpers import copy_fixture, fixture_info, memories_of, run_cli
 
 
@@ -52,7 +53,7 @@ def test_verify_detects_a_damaged_legacy_index_and_repair_fixes_it(tmp_path: Pat
     """H3 on a 1.0.0 vault: verify ok while --tag/--kind found nothing."""
     root = copy_fixture("schema-1.1", tmp_path / "project")
     expected = fixture_info("schema-1.1")["fetch"]["memories"]
-    _break_index(root / ".agentvault" / "context.db")
+    _break_index(repository_dir(root) / "context.db")
     verified = run_cli("verify", str(root))
     assert verified.returncode == 1
     assert "search index" in verified.stderr and "verify --repair" in verified.stderr
@@ -77,7 +78,7 @@ def test_verify_detects_a_damaged_index_on_a_current_vault(tmp_path: Path) -> No
     root = tmp_path / "project"
     _new_vault(root)
     before = memories_of(run_cli("fetch", str(root), "--tag", "storage"))
-    _break_index(root / ".agentvault" / "context.db")
+    _break_index(repository_dir(root) / "context.db")
     assert memories_of(run_cli("fetch", str(root), "--tag", "storage")) == []
     verified = run_cli("verify", str(root))
     assert verified.returncode == 1 and "search index" in verified.stderr
@@ -90,7 +91,7 @@ def test_fetch_refuses_rows_the_index_attributes_to_the_wrong_kind(tmp_path: Pat
     """H3: a swapped kind token must not make fetch return a memory of another kind."""
     root = tmp_path / "project"
     _new_vault(root)
-    database = root / ".agentvault" / "context.db"
+    database = repository_dir(root) / "context.db"
     connection = sqlite3.connect(database)
     # The second recorded memory is the "fact"; give every row its kind token.
     fact_token = connection.execute(
@@ -110,7 +111,7 @@ def test_kind_and_tag_tokens_are_domain_separated(tmp_path: Path) -> None:
     """M4: the kind 'fact' and the tag 'fact' must not produce the same token."""
     root = tmp_path / "project"
     _new_vault(root)
-    connection = sqlite3.connect(root / ".agentvault" / "context.db")
+    connection = sqlite3.connect(repository_dir(root) / "context.db")
     kind_tokens = {row[0] for row in connection.execute("SELECT kind_token FROM memories")}
     tag_tokens = {row[0] for row in connection.execute("SELECT tag_token FROM memory_tags")}
     connection.close()
@@ -123,7 +124,7 @@ def test_migrated_1_0_0_vault_uses_separate_subkeys(tmp_path: Path) -> None:
 
     root = copy_fixture("schema-1.1", tmp_path / "project")
     assert run_cli("migrate", str(root)).returncode == 0
-    storage = root / ".agentvault"
+    storage = repository_dir(root)
     master = (storage / "context.key").read_bytes().strip()
     connection = sqlite3.connect(storage / "context.db")
     payload = connection.execute("SELECT payload FROM memories LIMIT 1").fetchone()[0]

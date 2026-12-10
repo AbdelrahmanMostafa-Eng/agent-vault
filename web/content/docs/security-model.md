@@ -1,13 +1,13 @@
 # Security model
 
-Agent-Vault is a local store for one person's (or one machine account's)
+Diarist is a local store for one person's (or one machine account's)
 project memory. This page says what it protects, by which mechanism, and what
-it does not protect. Agent-Vault has not had an independent security review.
+it does not protect. Diarist has not had an independent security review.
 
 ## The most important limit
 
-**The key is stored next to the database**, in `.agentvault/context.key`.
-Anyone or anything that can read the `.agentvault` directory can decrypt every
+**The key is stored next to the database**, in `.diarist/context.key`.
+Anyone or anything that can read the `.diarist` directory can decrypt every
 memory: you, every program running under your account (including the agents
 that use the vault, their plugins and any malware), administrators and root,
 backup and sync software that copies the project folder, and anyone who gets a
@@ -15,7 +15,7 @@ copy of the directory or of a backup archive. Encryption protects the database
 when it is exposed **without** the key: a `context.db` copied, uploaded or
 attached on its own, or committed to Git on its own.
 
-## What Agent-Vault protects
+## What Diarist protects
 
 | Threat | Mechanism |
 | --- | --- |
@@ -23,26 +23,26 @@ attached on its own, or committed to Git on its own.
 | Undetected changes to a memory's ciphertext | Fernet authenticates every payload; a changed byte makes decryption fail and `fetch` and `verify` report the memory. |
 | Rows moved, swapped or duplicated in the database | The memory's id is sealed inside its encrypted payload; `fetch` and `verify` compare it with the row's id. |
 | A tampered search index returning the wrong memories | Kind and tag filters use HMAC-SHA-256 tokens under a separate derived key, with the kind and tag domains separated. `fetch` re-checks each returned memory against the filter after decrypting it; `verify` recomputes every token. |
-| Committing the vault to Git by accident | `.agentvault/` contains a `.gitignore` with `*`, written by `init` and added to older vaults on first use. `init`, `record`, `status` and `verify` warn when Git already tracks vault files; `backup` warns when the archive lands in a Git work tree unignored. |
+| Committing the vault to Git by accident | `.diarist/` contains a `.gitignore` with `*`, written by `init` and added to older vaults on first use. `init`, `record`, `status` and `verify` warn when Git already tracks vault files; `backup` warns when the archive lands in a Git work tree unignored. |
 | Other local accounts reading vault files | POSIX: the directory is mode `0700` and files `0600`; a key readable by others is refused. Windows: a protected access-control list gives full control to the file's owner only (the `OWNER RIGHTS` SID), and a key with any other entry is refused. |
-| Symlink, junction and path tricks | Vault files and the project root must not be links. Backups are refused inside any `.agentvault` directory (and the `.agentvault.tmp-*`, `.agentvault.previous-*` and `.agentvault.restore-*` folders an interrupted command leaves) however the path is spelled, inside another vault directory seen under another name (a bind mount or share), and over files with other hard links. Temporary directories are deleted without following links, even ones swapped in during the deletion. On Linux and macOS, a symlink among the project path's parent directories is refused unless root or you own it; on Windows, parent directories are not checked for links. |
+| Symlink, junction and path tricks | Vault files and the project root must not be links. Backups are refused inside any `.diarist` directory (and the `.diarist.tmp-*`, `.agentvault.previous-*` and `.agentvault.restore-*` folders an interrupted command leaves) however the path is spelled, inside another vault directory seen under another name (a bind mount or share), and over files with other hard links. Temporary directories are deleted without following links, even ones swapped in during the deletion. On Linux and macOS, a symlink among the project path's parent directories is refused unless root or you own it; on Windows, parent directories are not checked for links. |
 | Malicious or damaged backup archives | Exactly three members; regular files only; no encryption flag; STORED or DEFLATE only; size and compression-ratio limits; CRC-32 and SHA-256 of every member checked while streaming; the database layout checked (no triggers or views, SQLite `trusted_schema` off); every memory decrypted before anything is installed. |
 | Terminal escape injection through stored text | New text with control characters (including C1 controls) or invalid Unicode is refused. Output escapes C1 controls, bidirectional overrides and line separators as JSON `\uXXXX` escapes. |
 | Losing memories to crashes or concurrent commands | One lock for all commands, SQLite transactions, and a single atomic switch for key changes; see [Recovery](recovery.md). |
 | Network exposure | The core makes no network connections. |
 
-## What Agent-Vault does not protect
+## What Diarist does not protect
 
 | Not protected | Why, and what limits the risk |
 | --- | --- |
-| Anyone who can read `.agentvault/` | The key is in the same directory as the database. Keep the project out of shared and synced folders you do not control; treat the project directory as sensitive. |
+| Anyone who can read `.diarist/` | The key is in the same directory as the database. Keep the project out of shared and synced folders you do not control; treat the project directory as sensitive. |
 | Backup archives | An archive contains the key by design: without it the database is useless. Store archives privately, outside the project and outside Git. |
-| Programs running as you | Agents, editor plugins and anything else running under your account can read the key and call `fetch`. Agent-Vault is not a sandbox. |
+| Programs running as you | Agents, editor plugins and anything else running under your account can read the key and call `fetch`. Diarist is not a sandbox. |
 | Administrators, root, backup software | They can read any file. On Windows, administrators can take ownership and backup software with backup privileges bypasses access lists. |
 | Metadata in the database file | Readable without the key: each memory's id, its creation time, the number of memories, each payload's size (close to the content's length), the time each payload was encrypted (Fernet stores it unencrypted in the token), which memories share a kind or a tag (equal tokens), and the project's name, id, path and creation time. |
 | Deleted rows and rolled-back databases | Someone who can write the database can delete whole memories or put back an older copy of the file; `verify` cannot tell, because nothing outside the vault records what it should contain. |
 | Plaintext outside the vault | Text passed as an argument to `record` is visible in shell history and the process list (use `--stdin` or `--file`). Whatever reads `fetch` output (an agent's context, logs, terminal scrollback) holds plaintext. Process memory and swap can hold plaintext while commands run. |
-| Erasing a memory everywhere | `forget` deletes the memory and its index rows with SQLite `secure_delete`, which overwrites the freed space in the database file. Backups made earlier (including automatic ones in `.agentvault/backups/`), Git history, copies and file-system snapshots still contain it, and SSDs and copy-on-write file systems can keep old blocks physically. |
+| Erasing a memory everywhere | `forget` deletes the memory and its index rows with SQLite `secure_delete`, which overwrites the freed space in the database file. Backups made earlier (including automatic ones in `.diarist/backups/`), Git history, copies and file-system snapshots still contain it, and SSDs and copy-on-write file systems can keep old blocks physically. |
 | Data already committed to Git | If `context.key` and `context.db` were ever committed (Agent-Vault 1.0.0 did not prevent it), anyone with that history can decrypt the memories committed with them. `rotate-key` protects only data written after it. |
 | A lost key | There is no escrow or recovery service. Without `context.key` or a backup archive, the memories are gone. |
 | Vaults on network file systems | Locking relies on `flock` (POSIX) and `LockFileEx` (Windows), which network file systems may not enforce. Do not share a vault over NFS or SMB between machines. |
@@ -71,15 +71,15 @@ write, after an automatic backup.
 Agent-Vault 1.0.0 did not stop `git add -A` from staging `.agentvault/`. Check:
 
 ```bash
-git log --all --oneline -- .agentvault
+git log --all --oneline -- .agentvault .diarist
 ```
 
 If this prints anything, every memory that existed in a committed version, and
 the key that opens it, are in the repository history and in every clone and
 fork of it. Then:
 
-1. Stop tracking the files: `git rm -r --cached .agentvault` and commit.
-2. Rotate the key (`agent-vault rotate-key`) so that new memories use a key that
+1. Stop tracking the files: `git rm -r --cached --ignore-unmatch -- .agentvault .diarist` and commit.
+2. Rotate the key (`diarist rotate-key`) so that new memories use a key that
    was never committed.
 3. Treat the memories that were committed as disclosed to everyone who can read
    the repository. Removing them from history requires rewriting it (for

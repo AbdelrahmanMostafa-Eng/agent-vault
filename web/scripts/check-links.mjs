@@ -66,8 +66,8 @@ const origin = canonical ? new URL(canonical[1]).origin : null;
 if (!origin) problems.push("index.html has no canonical URL to take the site's origin from");
 /** @param {string} reference */
 const allowed = (reference) =>
-  reference === "https://github.com/AbdelrahmanMostafa-Eng/agent-vault" ||
-  reference.startsWith("https://github.com/AbdelrahmanMostafa-Eng/agent-vault/") ||
+  reference === "https://github.com/AbdelrahmanMostafa-Eng/diarist" ||
+  reference.startsWith("https://github.com/AbdelrahmanMostafa-Eng/diarist/") ||
   (origin !== null && (reference === origin || reference.startsWith(`${origin}/`))) ||
   reference.startsWith("https://pipx.pypa.io/");
 for (const reference of external) {

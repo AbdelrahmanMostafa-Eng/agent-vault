@@ -1,4 +1,4 @@
-"""Shared fixtures for the Agent-Vault test suite."""
+"""Shared fixtures for the Diarist test suite."""
 
 from __future__ import annotations
 
@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from agent_vault.crypto import KeyMaterial, derive_keys, encrypt_payload, load_key
-from agent_vault.models import Memory
-from agent_vault.storage import database_path, initialize, key_path
-from agent_vault.validation import canonical_sort_key
+from diarist.crypto import KeyMaterial, derive_keys, encrypt_payload, load_key
+from diarist.models import Memory
+from diarist.storage import database_path, initialize, key_path
+from diarist.validation import canonical_sort_key
 
 
 @pytest.fixture

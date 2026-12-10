@@ -42,7 +42,7 @@ from typing import Any, BinaryIO
 
 from . import __version__, db, fs, schema
 from .crypto import derive_keys
-from .errors import AgentVaultError, LifecycleError, RepositoryError
+from .errors import DiaristError, LifecycleError, RepositoryError
 from .models import utc_now
 from .validation import validate_timestamp
 from .vault import (
@@ -156,7 +156,7 @@ def inspect_archive(bundle: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
             raise LifecycleError("Backup archive contains an unsafe member")
         if info.flag_bits & 0x1:
             raise LifecycleError(
-                "Backup archive is encrypted or password-protected; Agent-Vault archives never are"
+                "Backup archive is encrypted or password-protected; Diarist archives never are"
             )
         check_member(info.filename, info.file_size, info.compress_size, info.compress_type)
         total += info.file_size
@@ -216,7 +216,7 @@ def parse_manifest(data: bytes) -> dict[str, Any]:
         LEGACY_ARCHIVE_VERSION,
         ARCHIVE_VERSION,
     }:
-        raise LifecycleError("Unsupported Agent-Vault backup format")
+        raise LifecycleError("Unsupported Diarist backup format")
     for field in ("project_id", "schema_version", "database_sha256", "key_sha256"):
         _require_text(manifest, field)
     count = manifest.get("memory_count")
@@ -227,7 +227,7 @@ def parse_manifest(data: bytes) -> dict[str, Any]:
         raise LifecycleError("Backup manifest timestamp is invalid")
     try:
         validate_timestamp(created_at, "backup created_at", stored=True)
-    except AgentVaultError as exc:
+    except DiaristError as exc:
         raise LifecycleError("Backup manifest timestamp is invalid") from exc
     for name in ("database_sha256", "key_sha256"):
         digest = manifest[name]
@@ -304,7 +304,7 @@ def build_manifest(snapshot: Path, master: bytes) -> dict[str, Any]:
         "format": ARCHIVE_FORMAT,
         "version": LEGACY_ARCHIVE_VERSION if summary.key_id is None else ARCHIVE_VERSION,
         "created_at": utc_now(),
-        "agent_vault_version": __version__,
+        "agent_vault_version": __version__,  # Stable backup manifest field used by 1.x.
         "project_id": summary.project_id,
         "schema_version": summary.schema_version,
         "memory_count": summary.memory_count,
@@ -399,7 +399,7 @@ def _verify_open_archive(raw: BinaryIO, manifest: dict[str, Any] | None) -> dict
             found = parse_manifest(bundle.read(infos[MANIFEST_NAME]))
             db_digest, _ = stream_member(bundle, infos[DATABASE_FILENAME], None)
             key_digest, _ = stream_member(bundle, infos[KEY_FILENAME], None)
-    except AgentVaultError:
+    except DiaristError:
         raise
     except ARCHIVE_ERRORS as exc:
         raise LifecycleError("Backup archive is invalid or damaged") from exc
@@ -428,7 +428,10 @@ def _publish(
     # same path does not mistake it for a killed one's leftovers.
     workspace = make_locked_dir(fs.temporary_sibling(destination), lock_required=False)
     try:
-        temporary = workspace / destination.name
+        # Windows publishes by rename. A short leaf avoids repeating the archive
+        # name in a path that can already approach the Win32 length limit.
+        # POSIX keeps the destination name to recognize links left after a crash.
+        temporary = workspace / ("a.zip" if os.name == "nt" else destination.name)
         _write_zip(temporary, snapshot, master, manifest, compression)
         fs.durable_step("backup.archive-written")
         verify_archive(temporary, manifest)
@@ -480,7 +483,7 @@ def write_archive(
 
 
 def write_internal_backup(paths: VaultPaths, master: bytes, reason: str) -> Path:
-    """Write a verified automatic backup into ``.agentvault/backups`` (lock held)."""
+    """Write a verified automatic backup into ``.diarist/backups`` (lock held)."""
     fs.make_private_dir(paths.backups, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     destination = paths.backups / f"{reason}-{stamp}.zip"

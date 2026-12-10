@@ -16,7 +16,6 @@ from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
     PUBLIC_SCHEMA_VERSION,
-    STORAGE_DIRNAME,
     count_memories,
     initialize,
     insert_memory,
@@ -25,6 +24,7 @@ from .vault import (
     open_vault,
     query_memories,
     refresh_root_path,
+    select_paths,
     vault_paths,
 )
 
@@ -52,7 +52,7 @@ __all__ = [
 
 
 def repository_dir(root: Path) -> Path:
-    return root / STORAGE_DIRNAME
+    return select_paths(root).storage
 
 
 def database_path(root: Path) -> Path:
@@ -68,7 +68,7 @@ def repository_lock(root: Path, *, exclusive: bool = True) -> Iterator[None]:
     """Hold the vault operation lock (shared or exclusive)."""
     storage = repository_dir(root)
     if storage.is_symlink() or not storage.is_dir():
-        raise RepositoryError("Agent-Vault repository is not initialized")
+        raise RepositoryError("Diarist repository is not initialized")
     with VaultLock(storage, exclusive=exclusive):
         yield
 
@@ -106,7 +106,7 @@ def add_memory(root: Path, memory: Memory) -> Memory:
             raise RepositoryError("A memory with this identifier already exists") from exc
         except sqlite3.DatabaseError as exc:
             raise RepositoryError(
-                f"Unable to write memory to the Agent-Vault database: {db.translate(exc)}"
+                f"Unable to write memory to the Diarist database: {db.translate(exc)}"
             ) from exc
         fs.durable_step("record.committed")
     return memory

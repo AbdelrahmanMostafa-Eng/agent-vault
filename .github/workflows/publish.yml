@@ -28,6 +28,6 @@ jobs:
       - name: Check the version matches the release tag
         if: github.event_name == 'release'
         run: |
-          VERSION=$(python -c "import re,pathlib; print(re.search(r'__version__ = \"(.+)\"', pathlib.Path('src/agent_vault/__init__.py').read_text()).group(1))")
+          VERSION=$(python -c "import re,pathlib; print(re.search(r'__version__ = \"(.+)\"', pathlib.Path('src/diarist/__init__.py').read_text()).group(1))")
           test "v$VERSION" = "${{ github.event.release.tag_name }}"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

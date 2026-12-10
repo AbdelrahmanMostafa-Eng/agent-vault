@@ -1,6 +1,6 @@
 """Owner-only access control for Windows files and directories.
 
-POSIX permission bits do not exist on Windows. Agent-Vault instead replaces the
+POSIX permission bits do not exist on Windows. Diarist instead replaces the
 discretionary access-control list (DACL) of every vault file and directory with
 a *protected* list that grants full control to the object's owner only, using
 the well-known ``OWNER RIGHTS`` SID (``OW`` in SDDL). Protection stops

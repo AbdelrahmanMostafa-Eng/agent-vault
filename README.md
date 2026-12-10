@@ -31,6 +31,10 @@ python -m pip install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git
 
 The 2.x Python distribution, import package and console command are all named `diarist`.
 
+To test 2.0.0 before release, run `pipx install .` from a checkout of the
+rename branch. The npm launcher requires pipx on PATH and runs the matching
+Python release. Publish the Python package first when releasing both.
+
 ## Commands
 
 | Command | Does |

@@ -1,0 +1,13 @@
+{
+  "name": "diarist",
+  "version": "2.0.0",
+  "description": "Run the Diarist encrypted memory CLI for AI agents using pipx.",
+  "license": "MIT",
+  "bin": { "diarist": "cli.cjs" },
+  "files": ["cli.cjs", "LICENSE"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git",
+    "directory": "npm"
+  }
+}

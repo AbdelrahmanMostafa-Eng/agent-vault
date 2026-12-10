@@ -199,6 +199,11 @@ jobs:
           $env:PIPX_HOME = Join-Path $env:RUNNER_TEMP "launcher-pipx"
           # Use Ubuntu's system-managed interpreter for the installed application.
           if ($IsLinux) { $env:PIPX_DEFAULT_PYTHON = "/usr/bin/python3" }
+          if ($IsMacOS) {
+            brew list --versions python@3.13
+            if ($LASTEXITCODE) { brew install python@3.13 }
+            $env:PIPX_DEFAULT_PYTHON = Join-Path (brew --prefix python@3.13) "bin/python3.13"
+          }
           $version = (Get-Content npm/package.json -Raw | ConvertFrom-Json).version
           npm pack ./npm --pack-destination $env:RUNNER_TEMP
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

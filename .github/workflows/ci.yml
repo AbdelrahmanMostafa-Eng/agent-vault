@@ -197,6 +197,8 @@ jobs:
           $env:PIP_FIND_LINKS = (Resolve-Path wheels).Path
           $env:UV_FIND_LINKS = $env:PIP_FIND_LINKS
           $env:PIPX_HOME = Join-Path $env:RUNNER_TEMP "launcher-pipx"
+          # Use Ubuntu's system-managed interpreter for the installed application.
+          if ($IsLinux) { $env:PIPX_DEFAULT_PYTHON = "/usr/bin/python3" }
           $version = (Get-Content npm/package.json -Raw | ConvertFrom-Json).version
           npm pack ./npm --pack-destination $env:RUNNER_TEMP
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

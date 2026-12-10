@@ -8,23 +8,16 @@ access.
 
 ## Install
 
-Diarist needs Python 3.10 or newer on Linux, macOS or Windows. Install the repository version with
-[pipx](https://pipx.pypa.io/), which puts the `diarist` command on your
-`PATH` in its own environment:
+Diarist supports Python 3.10 or newer on Linux, macOS, and Windows. Install the CLI with [pipx](https://pipx.pypa.io/):
 
-```bash
-pipx install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
+```sh
+pipx install diarist
 ```
 
-Or into an existing virtual environment:
+Inside an existing Python virtual environment, use `python -m pip install diarist`.
+With Node.js and pipx on your PATH, `npx diarist --help` runs the matching Python release.
 
-```bash
-python -m pip install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
-```
-
-Both install the current `main` branch. To pin an exact version, append
-`@<commit>` to the URL. If upgrading from Agent-Vault, stop the old clients and run
-`diarist migrate-name PATH` for each project.
+If upgrading from Agent-Vault, stop the old clients and run `diarist migrate-name PATH` for each project.
 
 Check the installation:
 

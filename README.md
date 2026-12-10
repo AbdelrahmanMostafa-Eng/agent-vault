@@ -17,23 +17,14 @@ diarist fetch . --pretty
 
 ## Install
 
-Diarist requires Python 3.10 or newer on Linux, macOS or Windows. To install the repository version with pipx:
+Diarist supports Python 3.10 or newer on Linux, macOS, and Windows. Install the CLI with [pipx](https://pipx.pypa.io/):
 
-```bash
-pipx install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
+```sh
+pipx install diarist
 ```
 
-or, inside a virtual environment:
-
-```bash
-python -m pip install "git+https://github.com/AbdelrahmanMostafa-Eng/diarist.git"
-```
-
-The 2.x Python distribution, import package and console command are all named `diarist`.
-
-To test 2.0.0 before release, run `pipx install .` from a checkout of the
-rename branch. The npm launcher requires pipx on PATH and runs the matching
-Python release. Publish the Python package first when releasing both.
+Inside an existing Python virtual environment, use `python -m pip install diarist`.
+With Node.js and pipx on your PATH, `npx diarist --help` runs the matching Python release.
 
 ## Commands
 
@@ -150,3 +141,7 @@ wheel and smoke-tests a clean install on each system. See
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Contributors
+
+Codex contributed to the Diarist 2.0 migration and release verification.

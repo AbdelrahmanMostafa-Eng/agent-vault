@@ -2,7 +2,7 @@
 
 All notable changes to Diarist are documented here.
 
-## [2.0.0] - Unreleased
+## [2.0.0] - 2026-12-10
 
 Agent-Vault is now Diarist. The Python distribution, module and CLI are named
 `diarist`. New vaults live in `.diarist`. Existing vaults and backup archives

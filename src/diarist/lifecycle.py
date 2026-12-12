@@ -786,8 +786,6 @@ def _preserve_current(paths: VaultPaths) -> tuple[str | None, str | None]:
 
 def _preserve_database(paths: VaultPaths) -> str | None:
     """A verified backup of the vault being replaced, or a raw copy if it is damaged."""
-    if not paths.db.is_file():
-        return None
     try:
         with db.connect(paths.db, read_only=True) as connection:
             version = schema.check_supported(schema.read_version(connection))
@@ -798,21 +796,35 @@ def _preserve_database(paths: VaultPaths) -> str | None:
         return str(write_internal_backup(paths, master, "pre-restore"))
     except (DiaristError, OSError, sqlite3.Error):
         pass
-    fs.make_private_dir(paths.backups, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    raw = paths.backups / f"pre-restore-unverified-{stamp}-{uuid.uuid4().hex[:8]}"
-    fs.make_private_dir(raw)
+    surviving = []
     for path in (
         paths.db,
         paths.key,
         paths.pending_key,
         *(Path(f"{paths.db}{s}") for s in SIDECAR_SUFFIXES),
     ):
-        if path.is_file() and not fs.is_link(path):
-            shutil.copyfile(path, raw / path.name)
-            fs.harden_file(raw / path.name)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        fs.reject_link(path, "pre-restore vault file")
+        if not stat.S_ISREG(info.st_mode):
+            raise LifecycleError("Cannot preserve a non-regular vault file before restore")
+        surviving.append(path)
+    if not surviving:
+        return None
+    fs.make_private_dir(paths.backups, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    raw = paths.backups / f"pre-restore-unverified-{stamp}-{uuid.uuid4().hex[:8]}"
+    fs.make_private_dir(raw)
+    for path in surviving:
+        with path.open("rb") as src, os.fdopen(fs.create_private_fd(raw / path.name), "wb") as dst:
+            shutil.copyfileobj(src, dst)
+            dst.flush()
+            fs.fsync_fd(dst.fileno())
     fs.fsync_dir(raw)
     fs.fsync_dir(paths.backups)
+    fs.fsync_dir(paths.storage)
     return str(raw)
 
 

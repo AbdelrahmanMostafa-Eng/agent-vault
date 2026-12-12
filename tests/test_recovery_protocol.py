@@ -195,6 +195,25 @@ def test_unreadable_rotation_candidate_keeps_all_copies(
     assert tree_digest(storage, only=names) == before
 
 
+@pytest.mark.parametrize(
+    "failure", [OSError("storage unavailable"), sqlite3.OperationalError("disk I/O error")]
+)
+def test_rotation_preserves_sources_on_probe_io_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    root = copy_fixture("rotation-crash-5", tmp_path / "project")
+    storage = repository_dir(root)
+    before = tree_digest(storage, only=VAULT_FILES + ("old.key", "new.key", "context.key"))
+
+    def cannot_verify(connection: sqlite3.Connection) -> list[str]:
+        raise failure
+
+    monkeypatch.setattr(legacy.db, "integrity_problems", cannot_verify)
+    with pytest.raises(RecoveryRequiredError, match="Unable to read"):
+        fetch_state(root)
+    assert tree_digest(storage, only=VAULT_FILES + ("old.key", "new.key", "context.key")) == before
+
+
 def test_rotation_keeps_a_database_whose_key_is_missing(tmp_path: Path) -> None:
     root = copy_fixture("schema-1.1", tmp_path / "project")
     other = copy_fixture("rotated-1.1", tmp_path / "other")

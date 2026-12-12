@@ -310,6 +310,7 @@ def test_force_restore_preserves_surviving_keys_without_database(
     for present, path in ((live, paths.key), (pending, paths.pending_key)):
         if present:
             create_key(path)
+    Path(f"{paths.db}-wal").write_bytes(b"surviving journal bytes")
     before = tree_digest(paths.storage)
     result = run_cli("restore", str(archive), "--path", str(target), "--force")
     assert result.returncode == 0, result.stderr
@@ -319,6 +320,31 @@ def test_force_restore_preserves_surviving_keys_without_database(
     assert all(fs.permission_problem(saved / name) is None for name in before)
     assert _ids(target) == expected_ids
     assert run_cli("verify", str(target)).returncode == 0
+
+
+def test_force_restore_refuses_to_replace_a_nonregular_key(tmp_path: Path) -> None:
+    from diarist.vault import VaultPaths
+
+    archive, _ = _archive_without(tmp_path, ())
+    target = tmp_path / "damaged"
+    paths = VaultPaths(target)
+    paths.key.mkdir(parents=True)
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+    assert result.returncode == 1
+    assert "non-regular vault file" in result.stderr
+    assert paths.key.is_dir() and not paths.db.exists()
+
+
+def test_force_restore_into_empty_storage_reports_no_previous_backup(tmp_path: Path) -> None:
+    from diarist.vault import VaultPaths
+
+    archive, expected_ids = _archive_without(tmp_path, ())
+    target = tmp_path / "empty"
+    VaultPaths(target).storage.mkdir(parents=True)
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+    assert result.returncode == 0, result.stderr
+    assert "previous_vault_backup" not in json.loads(result.stdout)
+    assert _ids(target) == expected_ids
 
 
 def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:

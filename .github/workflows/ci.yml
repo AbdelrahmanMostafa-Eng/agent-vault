@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, rename/diarist]
+    branches: [main]
   pull_request:
     branches: [main]
 

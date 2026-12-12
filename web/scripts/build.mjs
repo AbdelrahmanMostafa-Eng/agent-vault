@@ -23,7 +23,7 @@ const REPO_URL = "https://github.com/AbdelrahmanMostafa-Eng/diarist";
 const BLOB = `${REPO_URL}/blob/main`;
 
 const productionHost = process.env.VERCEL_PROJECT_PRODUCTION_URL;
-const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://agent-vault-kappa.vercel.app")).replace(/\/$/, "");
+const SITE = (process.env.SITE_URL || (productionHost ? `https://${productionHost}` : "https://diarist-gold.vercel.app")).replace(/\/$/, "");
 
 /** @returns {string} */
 function commit() {

@@ -7,12 +7,16 @@ states captured from the 1.0.0 release (see tests/fixtures/v1.0.0).
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from diarist.storage import repository_dir
+from diarist import crypto, fs, legacy
+from diarist.errors import RecoveryRequiredError
+from diarist.storage import fetch_state, repository_dir
 from tests.helpers import (
     copy_fixture,
     fixture_info,
@@ -150,6 +154,89 @@ def test_truncated_rotation_copy_cannot_replace_a_healthy_database(tmp_path: Pat
     result = run_cli("status", str(root))
     assert result.returncode == 0, result.stderr
     assert live.stat().st_size == size_before
+
+
+@pytest.mark.parametrize("unreadable", ["old.db", "old.key", "old.db-wal"])
+def test_unreadable_rotation_candidate_keeps_all_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: str
+) -> None:
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    storage = repository_dir(root)
+    rotation = storage / ".rotation-interrupted"
+    fs.make_private_dir(rotation)
+    shutil.copyfile(storage / "context.db", rotation / "old.db")
+    fs.write_new_file(rotation / "old.key", (storage / "context.key").read_bytes())
+    if unreadable.endswith("-wal"):
+        (rotation / unreadable).touch()
+    # The leftover now holds the only copy of one original memory.
+    with closing(sqlite3.connect(storage / "context.db")) as connection:
+        connection.execute("DELETE FROM memory_tags WHERE memory_id = 'fixture-0005'")
+        connection.execute("DELETE FROM memories WHERE id = 'fixture-0005'")
+        connection.commit()
+    names = ("context.db", "context.key", "old.db", "old.key", "old.db-wal")
+    before = tree_digest(storage, only=names)
+    copyfile = shutil.copyfile
+    read_key = fs.read_private_file
+
+    def copy(source: Path, target: Path) -> Path:
+        if source == rotation / unreadable:
+            raise OSError("simulated read failure")
+        return copyfile(source, target)
+
+    def read(path: Path, label: str, *, max_bytes: int) -> bytes:
+        if path == rotation / unreadable:
+            raise PermissionError("simulated read denial")
+        return read_key(path, label, max_bytes=max_bytes)
+
+    monkeypatch.setattr(legacy.shutil, "copyfile", copy)
+    monkeypatch.setattr(fs, "read_private_file", read)
+    with pytest.raises(RecoveryRequiredError, match="read"):
+        fetch_state(root)
+    assert tree_digest(storage, only=names) == before
+
+
+def test_rotation_keeps_a_database_whose_key_is_missing(tmp_path: Path) -> None:
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    other = copy_fixture("rotated-1.1", tmp_path / "other")
+    storage = repository_dir(root)
+    rotation = storage / ".rotation-interrupted"
+    fs.make_private_dir(rotation)
+    shutil.copyfile(repository_dir(other) / "context.db", rotation / "new.db")
+    names = ("context.db", "context.key", "new.db")
+    before = tree_digest(storage, only=names)
+    with pytest.raises(RecoveryRequiredError, match="available keys"):
+        fetch_state(root)
+    assert tree_digest(storage, only=names) == before
+
+
+@pytest.mark.parametrize("field,value", [("content", "different text"), ("source", "other.md")])
+def test_rotation_with_conflicting_memories_preserves_both_versions(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    root = copy_fixture("schema-1.1", tmp_path / "project")
+    storage = repository_dir(root)
+    rotation = storage / ".rotation-interrupted"
+    fs.make_private_dir(rotation)
+    alternative = rotation / "old.db"
+    shutil.copyfile(storage / "context.db", alternative)
+    master = crypto.load_key(storage / "context.key")
+    with closing(sqlite3.connect(alternative)) as connection:
+        memory_id, payload = connection.execute(
+            "SELECT id, payload FROM memories LIMIT 1"
+        ).fetchone()
+        memory = json.loads(crypto.decrypt(master, payload))
+        assert memory[field] != value
+        memory[field] = value
+        connection.execute(
+            "UPDATE memories SET payload = ? WHERE id = ?",
+            (crypto.encrypt(master, json.dumps(memory)), memory_id),
+        )
+        connection.commit()
+    names = ("context.db", "context.key", "old.db")
+    before = tree_digest(storage, only=names)
+    with pytest.raises(RecoveryRequiredError, match="disagree"):
+        fetch_state(root)
+    assert tree_digest(storage, only=names) == before
 
 
 def test_interrupted_1_0_0_restore_is_reported_and_init_refuses(tmp_path: Path) -> None:

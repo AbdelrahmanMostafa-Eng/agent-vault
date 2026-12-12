@@ -294,6 +294,59 @@ def test_a_write_right_after_a_restore_does_not_turn_it_into_a_failure(
     assert fresh["status"] == "restored"
 
 
+@pytest.mark.parametrize("live,pending", [(True, False), (False, True), (True, True)])
+def test_force_restore_preserves_surviving_keys_without_database(
+    tmp_path: Path, live: bool, pending: bool
+) -> None:
+    from diarist import fs
+    from diarist.crypto import create_key
+    from diarist.vault import VaultPaths
+
+    archive, expected_ids = _archive_without(tmp_path, ())
+    target = tmp_path / "damaged"
+    target.mkdir()
+    paths = VaultPaths(target)
+    fs.make_private_dir(paths.storage)
+    for present, path in ((live, paths.key), (pending, paths.pending_key)):
+        if present:
+            create_key(path)
+    Path(f"{paths.db}-wal").write_bytes(b"surviving journal bytes")
+    before = tree_digest(paths.storage)
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+    assert result.returncode == 0, result.stderr
+    saved = Path(json.loads(result.stdout)["previous_vault_backup"])
+    assert saved.parent == paths.backups
+    assert tree_digest(saved) == before
+    assert all(fs.permission_problem(saved / name) is None for name in before)
+    assert _ids(target) == expected_ids
+    assert run_cli("verify", str(target)).returncode == 0
+
+
+def test_force_restore_refuses_to_replace_a_nonregular_key(tmp_path: Path) -> None:
+    from diarist.vault import VaultPaths
+
+    archive, _ = _archive_without(tmp_path, ())
+    target = tmp_path / "damaged"
+    paths = VaultPaths(target)
+    paths.key.mkdir(parents=True)
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+    assert result.returncode == 1
+    assert "non-regular vault file" in result.stderr
+    assert paths.key.is_dir() and not paths.db.exists()
+
+
+def test_force_restore_into_empty_storage_reports_no_previous_backup(tmp_path: Path) -> None:
+    from diarist.vault import VaultPaths
+
+    archive, expected_ids = _archive_without(tmp_path, ())
+    target = tmp_path / "empty"
+    VaultPaths(target).storage.mkdir(parents=True)
+    result = run_cli("restore", str(archive), "--path", str(target), "--force")
+    assert result.returncode == 0, result.stderr
+    assert "previous_vault_backup" not in json.loads(result.stdout)
+    assert _ids(target) == expected_ids
+
+
 def test_saved_directories_are_reported_like_archives(tmp_path: Path) -> None:
     """A replaced vault that could not be verified is saved as a directory holding its key."""
     root = copy_fixture("schema-1.1", tmp_path / "project")

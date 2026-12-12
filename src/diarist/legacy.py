@@ -12,8 +12,12 @@ memories; otherwise recovery stops and keeps every file.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
+import sqlite3
+import stat
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +25,7 @@ from pathlib import Path
 from . import db, fs, schema
 from .crypto import derive_keys, key_fingerprint, load_key
 from .errors import DiaristError, RecoveryRequiredError, RepositoryError
+from .models import Memory
 from .vault import (
     DATABASE_FILENAME,
     KEY_FILENAME,
@@ -51,46 +56,100 @@ class Probe:
     database: Path
     key: Path
     project_id: str
-    memory_ids: frozenset[str]
+    memories: frozenset[tuple[str, bytes]]
     verified_copy: Path
+
+    @property
+    def memory_ids(self) -> frozenset[str]:
+        return frozenset(memory_id for memory_id, _ in self.memories)
+
+
+def _fingerprint(memory: Memory) -> tuple[str, bytes]:
+    # Compare every authenticated field across re-encryptions. Keep only a
+    # fixed-size digest per record while trying multiple database/key pairs.
+    payload = json.dumps(memory.to_dict(), sort_keys=True, separators=(",", ":")).encode("ascii")
+    return memory.id, hashlib.sha256(payload).digest()
+
+
+def _candidate_exists(path: Path) -> bool:
+    # Path.is_file() can return False on permission or I/O errors.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or fs.is_link(path):
+        raise RecoveryRequiredError("Cannot read a legacy recovery candidate as a regular file")
+    return True
 
 
 def _copy_database(source: Path, destination: Path) -> None:
     shutil.copyfile(source, destination)
     for suffix in ("-wal", "-journal"):
         sidecar = Path(f"{source}{suffix}")
-        if sidecar.is_file() and not fs.is_link(sidecar):
+        if _candidate_exists(sidecar):
             shutil.copyfile(sidecar, Path(f"{destination}{suffix}"))
 
 
-def probe_pair(database: Path, key: Path, scratch: Path) -> Probe | None:
+def _probe_io_failed(error: BaseException) -> bool:
+    """Distinguish unreadable storage from a readable but invalid database/key pair."""
+    cause: BaseException | None = error
+    while cause is not None:
+        if isinstance(cause, OSError):
+            return True
+        if isinstance(cause, sqlite3.Error):
+            code = getattr(cause, "sqlite_errorcode", None)
+            if code is not None:
+                # Primary SQLite result codes CORRUPT and NOTADB. These
+                # attributes/constants are unavailable in Python 3.10.
+                return (code & 255) not in (11, 26)
+            return str(cause) not in {"database disk image is malformed", "file is not a database"}
+        cause = cause.__cause__
+    return False
+
+
+def probe_pair(
+    database: Path, key: Path, scratch: Path, *, recognized: set[Path] | None = None
+) -> Probe | None:
     """Verify a database/key pair on a scratch copy; return ``None`` if it is not complete."""
-    if not database.is_file() or fs.is_link(database) or not key.is_file() or fs.is_link(key):
-        return None
     copy = scratch / f"probe-{uuid.uuid4().hex}.db"
     try:
+        if not _candidate_exists(database) or not _candidate_exists(key):
+            return None
         master = load_key(key)
         _copy_database(database, copy)
+    except (DiaristError, OSError) as exc:
+        raise RecoveryRequiredError(
+            "Unable to read a legacy recovery candidate. All source files were kept."
+        ) from exc
+    try:
         with db.connect(copy) as connection:
             if db.integrity_problems(connection):
                 return None
             version = schema.check_supported(schema.read_version(connection))
             schema.check_shape(connection, version)
             project = read_project(connection)
+            if recognized is not None:
+                recognized.add(database)
             if version == schema.CURRENT_VERSION:
                 if key_fingerprint(master) != stored_key_id(connection):
                     return None
                 keys = derive_keys(master)
-                ids = [
-                    decode_row(row, master=master, keys=keys).id
+                memories = frozenset(
+                    _fingerprint(decode_row(row, master=master, keys=keys))
                     for row in connection.execute("SELECT id, payload FROM memories")
-                ]
+                )
             else:
-                ids = [decode_legacy_row(row, master).id for row in legacy_rows(connection)]
+                memories = frozenset(
+                    _fingerprint(decode_legacy_row(row, master)) for row in legacy_rows(connection)
+                )
             db.set_rollback_journal(connection)
-    except (DiaristError, OSError, ValueError):
+    except (DiaristError, OSError) as exc:
+        # SQLite reports a truncated copy as corrupt or not a database. An
+        # operational error such as SQLITE_IOERR cannot disqualify a copy.
+        if _probe_io_failed(exc):
+            raise RecoveryRequiredError("Unable to read a legacy recovery database") from exc
         return None
-    return Probe(database, key, project["project_id"], frozenset(ids), copy)
+    return Probe(database, key, project["project_id"], memories, copy)
 
 
 def _choose(probes: list[Probe], live: tuple[Path, Path], location: Path) -> Probe:
@@ -98,7 +157,7 @@ def _choose(probes: list[Probe], live: tuple[Path, Path], location: Path) -> Pro
     by_size = sorted(
         probes,
         key=lambda probe: (
-            len(probe.memory_ids),
+            len(probe.memories),
             probe.database == live[0],
             probe.key == live[1],
         ),
@@ -106,10 +165,10 @@ def _choose(probes: list[Probe], live: tuple[Path, Path], location: Path) -> Pro
     )
     chosen = by_size[0]
     for other in by_size[1:]:
-        if other.project_id != chosen.project_id or not other.memory_ids <= chosen.memory_ids:
+        if other.project_id != chosen.project_id or not other.memories <= chosen.memories:
             raise RecoveryRequiredError(
                 f"Agent-Vault 1.0.0 left an interrupted key rotation in {location}, and the "
-                "verified copies disagree about which memories exist. All files were kept; "
+                "verified copies disagree about their memories. All files were kept; "
                 "restore from a verified backup or contact support with the file list."
             )
     return chosen
@@ -177,11 +236,12 @@ def recover_rotation(paths: VaultPaths) -> None:
     scratch = paths.storage / f"{STAGING_PREFIX}{uuid.uuid4().hex}"
     fs.make_private_dir(scratch)
     try:
+        recognized: set[Path] = set()
         probes = [
             probe
             for database in databases
             for key in keys
-            if (probe := probe_pair(database, key, scratch)) is not None
+            if (probe := probe_pair(database, key, scratch, recognized=recognized)) is not None
         ]
         if not probes:
             raise RecoveryRequiredError(
@@ -189,10 +249,19 @@ def recover_rotation(paths: VaultPaths) -> None:
                 "complete database and key pair could be verified. All files were kept; restore "
                 "from a verified backup."
             )
+        if recognized.difference(probe.database for probe in probes):
+            raise RecoveryRequiredError(
+                "Unable to read all memories in a legacy database with the available keys. "
+                "All source files were kept."
+            )
         chosen = _choose(probes, live, directories[0])
         _install(chosen, paths)
         final = probe_pair(paths.db, paths.key, scratch)
-        if final is None or final.memory_ids != chosen.memory_ids:
+        if (
+            final is None
+            or final.project_id != chosen.project_id
+            or final.memories != chosen.memories
+        ):
             raise RecoveryRequiredError(
                 "Recovery of an interrupted 1.0.0 key rotation could not be verified; all "
                 "remaining files were kept"
